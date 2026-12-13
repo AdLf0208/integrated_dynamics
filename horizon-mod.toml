@@ -1,11 +1,12 @@
 id = "integrateddynamics"
 name = "Integrated Dynamics"
-version = "0.2.2"
+version = "0.2.3"
 description = """A port of Integrated Dynamics for Horizon: a Logic Cable network whose parts carry a
 redstone channel. A Redstone Reader samples the level of the block it faces into the connected
-cable network, a World Reader samples the light, weather or day cycle there, and every Redstone
-Writer on that network emits the channel from its own face. The variable-card layer, the machines
-and the remaining part families are not ported yet."""
+cable network, a World Reader samples the light, weather or day cycle there, a Variable Store
+holds one typed integer or boolean value that an adjacent cable network carries, and every
+Redstone Writer on that network emits the channel from its own face. The logic programmer,
+materializer, proxy and delay, the machines and the remaining part families are not ported yet."""
 authors = ["rubensworks (aka kroeser)", "Horizon native mod contributors"]
 # A native mod: Rust in src/, compiled by the launcher against the game build [native] pins,
 # beside data/ and assets/. The id is the resource namespace and the only identity: Cargo's
@@ -21,5 +22,5 @@ capabilities = ["registries"]
 
 [native]
 game = "26.3"
-horizon = "0a875da91dbb0fdcb7ba8c42c11341aa229af51a"
+horizon = "11cd4438f756aa5ed1fb90802dfde0cf7a9e38be"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"

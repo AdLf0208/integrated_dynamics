@@ -229,6 +229,64 @@ pub fn world_reading(aspect: WorldAspect, view: WorldView) -> u8 {
     }
 }
 
+/// One typed value held by a Variable Store: the minimum of upstream's typed
+/// value layer (its integer and boolean value types) that this slice carries.
+/// The value itself is stored exact (an integer of 42 stays 42); only the
+/// redstone level a cable network reads from it clamps to 0..15, as upstream's
+/// writer conversion does. Every other value type (string, list, long, double,
+/// NBT, operators, item/fluid stacks) stays `blocked(typed-value: <type>)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypedValue {
+    /// An exact integer value.
+    Integer(i64),
+    /// An exact boolean value.
+    Boolean(bool),
+}
+
+impl TypedValue {
+    /// The typed value `type_name`/`raw` name, or `None` when the type is not
+    /// carried by this slice or the raw text does not parse as that type.
+    pub fn parse(type_name: &str, raw: &str) -> Option<TypedValue> {
+        match type_name {
+            "integer" => raw.parse::<i64>().ok().map(TypedValue::Integer),
+            "boolean" => match raw {
+                "true" => Some(TypedValue::Boolean(true)),
+                "false" => Some(TypedValue::Boolean(false)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The saved type name of this value (`integer` or `boolean`).
+    pub fn type_name(self) -> &'static str {
+        match self {
+            TypedValue::Integer(_) => "integer",
+            TypedValue::Boolean(_) => "boolean",
+        }
+    }
+
+    /// The exact readout of this value, `integer:42` or `boolean:true`: the
+    /// string the store reports, so a reader can compare the stored typed
+    /// value itself, not only the redstone level it produces.
+    pub fn exact_string(self) -> String {
+        match self {
+            TypedValue::Integer(value) => format!("integer:{value}"),
+            TypedValue::Boolean(value) => format!("boolean:{value}"),
+        }
+    }
+
+    /// The redstone level this value gives a cable network: an integer clamped
+    /// to 0..15, a boolean as 15/0 (upstream's boolean-to-redstone rule).
+    pub fn redstone_level(self) -> u8 {
+        match self {
+            TypedValue::Integer(value) => value.clamp(0, 15) as u8,
+            TypedValue::Boolean(true) => BOOLEAN_LEVEL,
+            TypedValue::Boolean(false) => 0,
+        }
+    }
+}
+
 /// The direction offset of `face` in [`FACE_NAMES`] order.
 pub fn face_normal(face: usize) -> [i32; 3] {
     match face {
@@ -576,5 +634,44 @@ mod tests {
     fn a_block_that_is_not_a_cable_starts_no_network() {
         assert!(collect_network([0, 0, 0], |_pos| false, 64).is_empty());
         assert!(collect_network([0, 0, 0], |_pos| true, 0).is_empty());
+    }
+
+    #[test]
+    fn a_typed_integer_keeps_its_exact_value() {
+        let value = TypedValue::parse("integer", "42").expect("an integer typed value parses");
+        assert_eq!(value, TypedValue::Integer(42));
+        assert_eq!(value.exact_string(), "integer:42");
+        assert_eq!(value.type_name(), "integer");
+        // A negative integer is stored exact; only its redstone level clamps.
+        let negative = TypedValue::parse("integer", "-5").expect("a negative integer parses");
+        assert_eq!(negative.exact_string(), "integer:-5");
+        assert_eq!(negative.redstone_level(), 0);
+    }
+
+    #[test]
+    fn a_typed_boolean_keeps_its_exact_value() {
+        let on = TypedValue::parse("boolean", "true").expect("a boolean typed value parses");
+        assert_eq!(on, TypedValue::Boolean(true));
+        assert_eq!(on.exact_string(), "boolean:true");
+        assert_eq!(on.redstone_level(), 15);
+        let off = TypedValue::parse("boolean", "false").expect("a boolean typed value parses");
+        assert_eq!(off.exact_string(), "boolean:false");
+        assert_eq!(off.redstone_level(), 0);
+    }
+
+    #[test]
+    fn a_typed_value_reads_as_its_redstone_level() {
+        assert_eq!(TypedValue::Integer(7).redstone_level(), 7);
+        assert_eq!(TypedValue::Integer(15).redstone_level(), 15);
+        assert_eq!(TypedValue::Integer(42).redstone_level(), 15);
+        assert_eq!(TypedValue::Integer(0).redstone_level(), 0);
+    }
+
+    #[test]
+    fn an_unported_typed_value_type_is_refused() {
+        assert_eq!(TypedValue::parse("integer", "seven"), None);
+        assert_eq!(TypedValue::parse("boolean", "yes"), None);
+        assert_eq!(TypedValue::parse("string", "hello"), None);
+        assert_eq!(TypedValue::parse("list", "1"), None);
     }
 }

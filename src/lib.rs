@@ -39,6 +39,12 @@ pub(crate) const WRITER: &str = "integrateddynamics:part_redstone_writer";
 /// The World Reader part item.
 pub(crate) const WORLD_READER: &str = "integrateddynamics:part_world_reader";
 
+/// The Variable Store block (and its item): holds one typed value.
+pub(crate) const STORE: &str = "integrateddynamics:variablestore";
+
+/// The Variable Card item, clicked into a Variable Store.
+pub(crate) const CARD: &str = "integrateddynamics:variable";
+
 /// The one Part attached to the Logic Cable: its block behaviours (the signal it
 /// gives, whether it is a source, the part items clicked onto a face) and its
 /// block entity (the saved channel value and the tick that queues the network).
@@ -92,6 +98,39 @@ impl BlockEntityPart for CableEntity {
     }
 }
 
+/// The Variable Store's block Part: a Variable Card clicked onto it puts a
+/// typed value into the store (the card-use moment belongs to this block).
+struct Store;
+
+#[mod_api::horizon_part]
+impl BlockPart for Store {
+    fn use_item_on(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut UseItemOnEvent<'_>,
+    ) -> Option<mod_api::InteractionResult> {
+        support::on_store_use_item_on(host, event)
+    }
+}
+
+/// The Variable Store's block-entity Part (its saved typed value). It does not
+/// tick: a touching cable reads the store on the cable's own recompute.
+struct StoreEntity;
+
+#[mod_api::horizon_part]
+impl BlockPart for StoreEntity {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for StoreEntity {
+    fn block_entity(
+        &self,
+        level: mod_api::LevelSide,
+        event: &mut BlockEntityEvent<'_>,
+    ) -> Option<mod_api::Compound> {
+        support::on_store_block_entity(level, event)
+    }
+}
+
 /// The mod itself holds nothing: the cable's cross-call state is in `support`,
 /// because a Part is a separate object the `Hooks` instance cannot reach.
 #[derive(Default)]
@@ -108,6 +147,14 @@ impl Hooks for Mod {
         // A separate type from the block Part: the engine refuses one part type attached to a
         // block id twice, and a block-entity part registers against its block.
         if let Err(error) = r.attach_block_entity_part(&kind, "cable_entity", Arc::new(CableEntity))
+        {
+            support::warn_refused(error);
+        }
+        let store = r.block_key(STORE);
+        r.attach_block_part(store, "variablestore", Arc::new(Store));
+        let store_kind = r.declare_block_entity_type("variablestore", vec![STORE.to_owned()]);
+        if let Err(error) =
+            r.attach_block_entity_part(&store_kind, "variablestore_entity", Arc::new(StoreEntity))
         {
             support::warn_refused(error);
         }

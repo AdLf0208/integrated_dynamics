@@ -38,10 +38,17 @@
 #  O  right-clicking a cable face with the World Reader item places it (default
 #     aspect light, reported by `info`);
 #  P  an unknown aspect and a face without a World Reader are refused.
+#  Q  a Variable Card clicked into a Variable Store, then set to integer 7 through
+#     `/integrateddynamics variable`, reads back exact (`integer:7`) and the
+#     adjacent cable network carries 7 to its writer (probe 7, lamp lit);
+#  R  integer 42 stays exact in the store while the channel clamps to 15, and a
+#     boolean value reads back exact (`boolean:true`/`false`, level 15/0);
+#  S  an unported variable type (`string`) and a non-store position are refused.
 #
 # SELFTEST=1 flips phase H's expected light level (the World Reader gives 15, the
 # run demands 14): the new family's assertion must FAIL. SELFTEST=A does the same
-# for phase A's redstone value.
+# for phase A's redstone value. SELFTEST=T flips phase Q's expected integer (the
+# store holds 7, the run demands 8): the typed family's assertion must FAIL.
 set -Eeuo pipefail
 export LC_ALL=C
 [ -z "${ID_DEBUG:-}" ] || set -x
@@ -51,7 +58,7 @@ KEEP=${KEEP:-0}
 
 CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
 PORT=$CLONE/ports/integrateddynamics
-PIN_BIN=$CLONE/ports/_shared/bin/horizon-0a875da
+PIN_BIN=$CLONE/ports/_shared/bin/horizon-11cd443
 CTL=${CTL:-$PIN_BIN/horizon-ctl}
 BIN_ROOT=${HORIZON_TARGET_DIR:-$PORT/target/horizon-cargo}
 GAME=${GAME:-$BIN_ROOT/fast/horizon-client}
@@ -67,9 +74,11 @@ YW=102
 Z1=200
 EXPECT_A=${EXPECT_A:-15}
 EXPECT_WORLD_LIGHT=${EXPECT_WORLD_LIGHT:-15}
+EXPECT_TYPED=${EXPECT_TYPED:-7}
 case "$SELFTEST" in
     1) EXPECT_WORLD_LIGHT=14 ;;   # the World Reader reads 15; H must fail
     A|a) EXPECT_A=14 ;;           # the Redstone Reader reads 15; A must fail
+    T|t) EXPECT_TYPED=8 ;;        # the Variable Store holds 7; Q must fail
 esac
 
 [ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL (run launcher-game.sh env <mod>)" >&2; exit 1; }
@@ -92,7 +101,7 @@ say() { ctl chat "/$1" >/dev/null; }
 # the oldest match in the window, i.e. setup noise from an earlier phase (the
 # false-proof hazard the parity ruling names).
 newest() { ctl messages 12 | jq -r '.chat[]' | grep -E "$1" | head -1 || true; }
-fail() { echo "FAIL: $*" >&2; ctl logs --lines 60 >&2 || true; exit 1; }
+fail() { echo "FAIL: $*" >&2; ctl logs --lines 60 >&2 || true; echo "FAIL: $*" >&2; exit 1; }
 on_error() { echo "FAIL: line $1: '$2' exited $?" >&2; ctl logs --lines 40 >&2 || true; }
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
@@ -206,11 +215,36 @@ probe() { # probe X Y Z: the engine's strongest signal at a position
     say "integrateddynamics probe $1 $2 $3"
     ctl wait 12 >/dev/null
     PROBE_LINE=$(newest 'neighbour signal')
+    PROBE_VALUE=$(sed -n 's/.*neighbour signal \([0-9-]*\).*/\1/p' <<<"${PROBE_LINE:-}")
     echo "  ${PROBE_LINE:-no probe reply}" >&2
     case "$PROBE_LINE" in
-        *"neighbour signal "[0-9]*) ;;
+        *"neighbour signal "[0-9-]*) ;;
         *) fail "the probe readout did not parse: ${PROBE_LINE:-no reply}" ;;
     esac
+}
+
+# Store-local typed helpers (slice 3): the store is at XS/YS/ZS in the End.
+XS=$((X0 + 6))
+YS=$Y
+ZS=6
+store_exact() { # the exact typed string (`integer:7`) from the newest store reply
+    VAR_LINE=$(newest ': variable ')
+    VAR_EXACT=$(sed -n 's/.*: variable \([a-z]*:[^ ]*\).*/\1/p' <<<"${VAR_LINE:-}")
+    echo "  ${VAR_LINE:-no variable reply}" >&2
+    [ -n "$VAR_EXACT" ] || fail "the variable readout did not parse: ${VAR_LINE:-no reply}"
+}
+
+store_info() {
+    say "integrateddynamics info $XS $YS $ZS"
+    ctl wait 12 >/dev/null
+    store_exact
+}
+
+typed_set() { # typed_set TYPE RAW EXPECTED_EXACT LABEL
+    say "integrateddynamics variable $XS $YS $ZS $1 $2"
+    ctl wait 12 >/dev/null
+    store_exact
+    [ "$VAR_EXACT" = "$3" ] || fail "$4: the stored variable is $VAR_EXACT, expected $3"
 }
 
 expect_value() { # expect_value VALUE STATUS LABEL
@@ -391,6 +425,70 @@ run() {
         *) fail "the right click did not place the reader on the west face: ${parts:-no reply}" ;;
     esac
 
+    echo "== Q: a Variable Card in a Variable Store feeds the cable network (integer, exact) =="
+    set_block "$XS" $YS "$ZS" "integrateddynamics:variablestore"
+    set_block $((XS + 1)) $YS "$ZS" "integrateddynamics:cable[part_east=writer]"
+    set_block $((XS + 2)) $YS "$ZS" "minecraft:redstone_lamp"
+    ctl command "item replace entity @s hotbar.0 with integrateddynamics:variable 2" >/dev/null
+    ctl select 1 >/dev/null
+    ctl wait 4 >/dev/null
+    ctl command "execute in minecraft:the_end run tp @s $((XS - 1)).5 $YS $ZS.5" >/dev/null
+    ctl wait 8 >/dev/null
+    aim=$(ctl look-at-block "$XS" $YS "$ZS" west 2>&1) \
+        || fail "cannot aim at the Variable Store's west face: $(tr -d '\n' <<<"$aim" | cut -c1-300)"
+    reply=$(ctl interact "$XS" $YS "$ZS" west 2>&1) \
+        || fail "ctl interact on the Variable Store's west face failed: $(tr -d '\n' <<<"$reply" | cut -c1-300)"
+    ctl wait 8 >/dev/null
+    store_info
+    [ "$VAR_EXACT" = "integer:0" ] || fail "Q: a clicked Variable Card did not create integer:0 (got $VAR_EXACT)"
+    typed_set integer 7 "integer:$EXPECT_TYPED" "Q"
+    store_info
+    [ "$VAR_EXACT" = "integer:$EXPECT_TYPED" ] || fail "Q: the stored variable reads $VAR_EXACT, expected integer:$EXPECT_TYPED"
+    ctl wait 10 >/dev/null
+    info $((XS + 1)) $YS "$ZS"
+    expect_value "$EXPECT_TYPED" active "Q (cable channel)"
+    probe $((XS + 2)) $YS "$ZS"
+    [ "$PROBE_VALUE" = "$EXPECT_TYPED" ] || fail "Q: the probe at the lamp reads $PROBE_VALUE, expected $EXPECT_TYPED"
+    lamp_lit $((XS + 2)) $YS "$ZS" "Q"
+
+    echo "== R: integer 42 stays exact while the channel clamps; booleans read back exact =="
+    typed_set integer 42 "integer:42" "R (exact 42)"
+    ctl wait 10 >/dev/null
+    info $((XS + 1)) $YS "$ZS"
+    expect_value 15 active "R (clamped channel)"
+    probe $((XS + 2)) $YS "$ZS"
+    [ "$PROBE_VALUE" = "15" ] || fail "R: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    typed_set boolean true "boolean:true" "R (boolean true)"
+    ctl wait 10 >/dev/null
+    info $((XS + 1)) $YS "$ZS"
+    expect_value 15 active "R (boolean true channel)"
+    lamp_lit $((XS + 2)) $YS "$ZS" "R (boolean true)"
+    typed_set boolean false "boolean:false" "R (boolean false)"
+    ctl wait 10 >/dev/null
+    info $((XS + 1)) $YS "$ZS"
+    expect_value 0 inactive "R (boolean false channel)"
+    lamp_dark $((XS + 2)) $YS "$ZS" "R (boolean false)"
+    typed_set integer -5 "integer:-5" "R (negative exact)"
+    ctl wait 10 >/dev/null
+    info $((XS + 1)) $YS "$ZS"
+    expect_value 0 inactive "R (negative channel)"
+
+    echo "== S: an unported variable type and a non-store position are refused =="
+    say "integrateddynamics variable $XS $YS $ZS string hello"
+    ctl wait 12 >/dev/null
+    refusal=$(newest 'unknown variable type')
+    case "$refusal" in
+        *unknown\ variable\ type*) echo "  $refusal" >&2 ;;
+        *) fail "an unported variable type was not refused: ${refusal:-no reply}" ;;
+    esac
+    say "integrateddynamics variable $((XS + 1)) $YS $ZS integer 7"
+    ctl wait 12 >/dev/null
+    refusal=$(newest 'no Variable Store')
+    case "$refusal" in
+        *no\ Variable\ Store*) echo "  $refusal" >&2 ;;
+        *) fail "a variable write to a cable was not refused: ${refusal:-no reply}" ;;
+    esac
+
     echo "== slice 2: the World Reader, in a roofed Overworld chamber =="
     world_arena
     world_scene
@@ -516,4 +614,4 @@ run() {
 launch
 run
 
-echo "PASS: a Redstone Reader and a World Reader fed a Logic Cable network and a Redstone Writer emitted the strongest reading; a Redstone Reader fed a cable network lit a lamp at level ${EXPECT_A}; the World Reader read light ${EXPECT_WORLD_LIGHT}, rain/clear/thunder, day and night, a placed world-reader item and its default aspect, and the two refusals"
+echo "PASS: a Redstone Reader and a World Reader fed a Logic Cable network and a Redstone Writer emitted the strongest reading; a Redstone Reader fed a cable network lit a lamp at level ${EXPECT_A}; the World Reader read light ${EXPECT_WORLD_LIGHT}, rain/clear/thunder, day and night, a placed world-reader item and its default aspect, and the two refusals; a Variable Card in a Variable Store held integer:$EXPECT_TYPED exact through the cable network (probe $EXPECT_TYPED), integer 42 exact with the channel clamped to 15, boolean true/false exact, a negative integer exact, and the two typed refusals"

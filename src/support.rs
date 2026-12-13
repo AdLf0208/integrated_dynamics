@@ -24,15 +24,20 @@ use mod_api::{
     ServerHost, Tag, Text, UseItemOnEvent,
 };
 
-use crate::CABLE;
 use crate::runtime::{
-    FACE_COUNT, FACE_NAMES, Part, PartSlots, Pos, WorldAspect, WorldView, channel_value,
-    collect_network, face_of_normal, is_signal_source, neighbours, signal_for_face, status_for,
-    world_reading,
+    FACE_COUNT, FACE_NAMES, Part, PartSlots, Pos, TypedValue, WorldAspect, WorldView,
+    channel_value, collect_network, face_of_normal, is_signal_source, neighbours, signal_for_face,
+    status_for, world_reading,
 };
+use crate::{CABLE, CARD, STORE};
 
 /// The cable block entity's saved channel value.
 const VALUE_TAG: &str = "value";
+/// A Variable Store's saved typed value: its type name (`integer`/`boolean`)
+/// and the exact value (`var_int` as a long, `var_bool` as a byte).
+const VAR_KIND_TAG: &str = "var_kind";
+const VAR_INT_TAG: &str = "var_int";
+const VAR_BOOL_TAG: &str = "var_bool";
 /// A safety cap on one network's cable count (upstream has no limit; a runaway
 /// build must not stall the level tick).
 const MAX_NETWORK: usize = 1024;
@@ -185,6 +190,66 @@ fn is_cable(host: &dyn Host, level: LevelRef, pos: Pos) -> bool {
         .is_some_and(|block| block.id(host) == CABLE)
 }
 
+/// Whether the block at `pos` is a Variable Store.
+fn is_store(host: &dyn Host, level: LevelRef, pos: Pos) -> bool {
+    level
+        .block(host, pos)
+        .is_some_and(|block| block.id(host) == STORE)
+}
+
+/// The typed value a Variable Store at `pos` holds, read from its saved
+/// compound; `None` when it holds none (or a type this slice does not carry).
+fn typed_at(host: &dyn Host, level: LevelRef, pos: Pos) -> Option<TypedValue> {
+    let entity = host.block_entity(level, pos)?;
+    let data = Tag::Compound(entity.data(host).unwrap_or_default());
+    match data.get(VAR_KIND_TAG) {
+        Some(Tag::String(kind)) if kind.to_string_lossy() == "integer" => {
+            match data.get(VAR_INT_TAG) {
+                Some(Tag::Long(value)) => Some(TypedValue::Integer(*value)),
+                Some(Tag::Int(value)) => Some(TypedValue::Integer(i64::from(*value))),
+                _ => None,
+            }
+        }
+        Some(Tag::String(kind)) if kind.to_string_lossy() == "boolean" => {
+            match data.get(VAR_BOOL_TAG) {
+                Some(Tag::Byte(value)) => Some(TypedValue::Boolean(*value != 0)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Save a typed value into a Variable Store's block entity; false when the
+/// store has no block entity or the write is refused.
+fn set_typed_value(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    value: TypedValue,
+) -> bool {
+    let Some(entity) = host.block_entity(level, pos) else {
+        return false;
+    };
+    let mut data = Tag::Compound(entity.data(host).unwrap_or_default());
+    let Tag::Compound(entries) = &mut data else {
+        return false;
+    };
+    entries.insert(VAR_KIND_TAG.into(), Tag::String(value.type_name().into()));
+    match value {
+        TypedValue::Integer(number) => {
+            entries.insert(VAR_INT_TAG.into(), Tag::Long(number));
+        }
+        TypedValue::Boolean(flag) => {
+            entries.insert(VAR_BOOL_TAG.into(), Tag::Byte(i8::from(flag)));
+        }
+    }
+    let Tag::Compound(entries) = data else {
+        return false;
+    };
+    entity.merge_data(host, entries).unwrap_or(false)
+}
+
 /// The part property of `face` (`part_down` … `part_east`).
 fn face_property(face: usize) -> String {
     format!("part_{}", FACE_NAMES[face])
@@ -268,6 +333,60 @@ pub(crate) fn on_block_entity(
     (event.block == CABLE).then(Compound::new)
 }
 
+/// A placed Variable Store gets a block entity for its typed value.
+pub(crate) fn on_store_block_entity(
+    _level: LevelSide,
+    event: &mut BlockEntityEvent<'_>,
+) -> Option<Compound> {
+    (event.block == STORE).then(Compound::new)
+}
+
+/// Clicking a Variable Store with a Variable Card puts an `integer:0` typed
+/// value into an empty store (upstream's card carries its value from the logic
+/// programmer; that machine and its screen are gaps, so the value itself is
+/// set with `/integrateddynamics variable`, operator-only like `aspect`). A
+/// store that already holds a value keeps it, and the card is not consumed.
+pub(crate) fn on_store_use_item_on(
+    host: &mut dyn ServerHost,
+    event: &mut UseItemOnEvent<'_>,
+) -> Option<InteractionResult> {
+    let click = event.click;
+    let stack = click.stack?;
+    if stack.item().id(host) != CARD {
+        return None;
+    }
+    if click.dimension.key().id() != host.dimension() {
+        return None;
+    }
+    let level = host.level(host.dimension())?;
+    if !is_store(host, level, click.pos) {
+        return None;
+    }
+    if typed_at(host, level, click.pos).is_some() {
+        tell(
+            host,
+            click.player,
+            "Integrated Dynamics: this Variable Store already holds a variable value".to_owned(),
+        );
+        return Some(InteractionResult::Fail);
+    }
+    if !set_typed_value(host, level, click.pos, TypedValue::Integer(0)) {
+        return None;
+    }
+    let resource = ItemResource::of(stack);
+    let place = ItemPlace::PlayerHand {
+        player: click.player,
+        hand: click.hand,
+    };
+    let _ = host.transaction(|host, tx| Ok::<u32, ()>(place.extract(host, tx, &resource, 1)));
+    tell(
+        host,
+        click.player,
+        "Integrated Dynamics: integer:0 in the Variable Store".to_owned(),
+    );
+    Some(InteractionResult::Success)
+}
+
 /// One cable tick: queue the cable for the level tick's end. The tick itself
 /// writes nothing; the network is recomputed where the block entity is back in
 /// the world.
@@ -342,6 +461,16 @@ pub(crate) fn on_level_tick_post(host: &mut dyn ServerHost, level: LevelRef) {
                         aspect,
                         world_view(read, level, target),
                     )));
+                }
+                // Slice 3: a Variable Store touching this cable feeds its typed
+                // value's redstone level into the same channel, as a reader does.
+                // The stored value itself stays exact in the store (see `info`).
+                for target in neighbours(pos) {
+                    if is_store(read, level, target)
+                        && let Some(value) = typed_at(read, level, target)
+                    {
+                        readings.push(i32::from(value.redstone_level()));
+                    }
                 }
             }
             (network, readings)
@@ -543,6 +672,9 @@ pub(crate) fn on_register_commands(
     event
         .commands
         .push(Command::new("integrateddynamics probe <pos:block_pos>"));
+    event.commands.push(Command::new(
+        "integrateddynamics variable <pos:block_pos> <type:word> <value:word>",
+    ));
 }
 
 /// Run `/integrateddynamics info <x> <y> <z>` (the harness readout: parts,
@@ -578,6 +710,23 @@ pub(crate) fn on_run_mod_command(
     };
     match subcommand {
         "info" => {
+            if is_store(host, level, pos) {
+                let [x, y, z] = pos;
+                match typed_at(host, level, pos) {
+                    Some(value) => reply(
+                        host,
+                        &format!(
+                            "Variable Store at {x},{y},{z}: variable {}",
+                            value.exact_string()
+                        ),
+                    ),
+                    None => reply(
+                        host,
+                        &format!("Variable Store at {x},{y},{z}: variable none"),
+                    ),
+                }
+                return Flow::Cancel;
+            }
             let Some(parts) = parts_at(host, level, pos) else {
                 reply(host, "Integrated Dynamics: no Logic Cable there.");
                 return Flow::Cancel;
@@ -731,6 +880,73 @@ pub(crate) fn on_run_mod_command(
                 reply(host, "Integrated Dynamics: the aspect could not be set.");
             }
         }
+        "variable" => {
+            // The harness path for the logic programmer's value entry (a gap): it
+            // writes a store at any loaded coordinates with no card cost, so it
+            // requires the operator level like `part`/`aspect`. Only the integer
+            // and boolean types this slice carries parse; every other type is
+            // refused by name instead of being stored lossily.
+            if event.source.permission().level() < 2 {
+                reply(
+                    host,
+                    "Integrated Dynamics: /integrateddynamics variable needs operator permission.",
+                );
+                return Flow::Cancel;
+            }
+            if dimension != host.dimension() {
+                reply(
+                    host,
+                    "Integrated Dynamics: run this command in the Variable Store's dimension.",
+                );
+                return Flow::Cancel;
+            }
+            if !is_store(host, level, pos) {
+                reply(host, "Integrated Dynamics: no Variable Store there.");
+                return Flow::Cancel;
+            }
+            let Some(type_name) = word(invocation, "type") else {
+                reply(
+                    host,
+                    "Integrated Dynamics: unknown variable type (integer|boolean)",
+                );
+                return Flow::Cancel;
+            };
+            if type_name != "integer" && type_name != "boolean" {
+                reply(
+                    host,
+                    &format!(
+                        "Integrated Dynamics: unknown variable type {type_name} (integer|boolean)"
+                    ),
+                );
+                return Flow::Cancel;
+            }
+            let Some(raw) = word(invocation, "value") else {
+                reply(
+                    host,
+                    "Integrated Dynamics: invalid variable value (integer|boolean)",
+                );
+                return Flow::Cancel;
+            };
+            let Some(value) = TypedValue::parse(type_name, raw) else {
+                reply(
+                    host,
+                    &format!("Integrated Dynamics: invalid {type_name} variable value: {raw}"),
+                );
+                return Flow::Cancel;
+            };
+            let [x, y, z] = pos;
+            if set_typed_value(host, level, pos, value) {
+                reply(
+                    host,
+                    &format!(
+                        "Variable Store at {x},{y},{z}: variable {}",
+                        value.exact_string()
+                    ),
+                );
+            } else {
+                reply(host, "Integrated Dynamics: the variable could not be set.");
+            }
+        }
         "probe" => {
             let signal = level.best_neighbor_signal(host, pos).unwrap_or(0);
             let [x, y, z] = pos;
@@ -741,7 +957,7 @@ pub(crate) fn on_run_mod_command(
         }
         _ => reply(
             host,
-            "Usage: /integrateddynamics info <x> <y> <z> | part <x> <y> <z> <face> <part> | aspect <x> <y> <z> <face> <aspect> | probe <x> <y> <z>",
+            "Usage: /integrateddynamics info <x> <y> <z> | part <x> <y> <z> <face> <part> | aspect <x> <y> <z> <face> <aspect> | variable <x> <y> <z> <type> <value> | probe <x> <y> <z>",
         ),
     }
     Flow::Cancel
