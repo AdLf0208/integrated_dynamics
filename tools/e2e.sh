@@ -44,11 +44,17 @@
 #  R  integer 42 stays exact in the store while the channel clamps to 15, and a
 #     boolean value reads back exact (`boolean:true`/`false`, level 15/0);
 #  S  an unported variable type (`string`) and a non-store position are refused.
+#  T  a `long` typed value reads back exact beyond i32 (3000000000, then
+#     9223372036854775807) while the channel clamps to 15; a negative long reads
+#     back exact with channel 0; an overflowing long is refused and the stored
+#     value is unchanged.
 #
 # SELFTEST=1 flips phase H's expected light level (the World Reader gives 15, the
 # run demands 14): the new family's assertion must FAIL. SELFTEST=A does the same
 # for phase A's redstone value. SELFTEST=T flips phase Q's expected integer (the
 # store holds 7, the run demands 8): the typed family's assertion must FAIL.
+# SELFTEST=L flips phase T's expected long (the store holds 3000000000, the run
+# demands 2999999999): the long family's assertion must FAIL.
 set -Eeuo pipefail
 export LC_ALL=C
 [ -z "${ID_DEBUG:-}" ] || set -x
@@ -75,10 +81,12 @@ Z1=200
 EXPECT_A=${EXPECT_A:-15}
 EXPECT_WORLD_LIGHT=${EXPECT_WORLD_LIGHT:-15}
 EXPECT_TYPED=${EXPECT_TYPED:-7}
+EXPECT_LONG=${EXPECT_LONG:-3000000000}
 case "$SELFTEST" in
     1) EXPECT_WORLD_LIGHT=14 ;;   # the World Reader reads 15; H must fail
     A|a) EXPECT_A=14 ;;           # the Redstone Reader reads 15; A must fail
     T|t) EXPECT_TYPED=8 ;;        # the Variable Store holds 7; Q must fail
+    L|l) EXPECT_LONG=2999999999 ;; # the Variable Store holds 3000000000; T must fail
 esac
 
 [ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL (run launcher-game.sh env <mod>)" >&2; exit 1; }
@@ -489,6 +497,39 @@ run() {
         *) fail "a variable write to a cable was not refused: ${refusal:-no reply}" ;;
     esac
 
+    echo "== T: a long value beyond i32 reads back exact while the channel clamps =="
+    typed_set long 3000000000 "long:$EXPECT_LONG" "T (exact long)"
+    store_info
+    [ "$VAR_EXACT" = "long:$EXPECT_LONG" ] || fail "T: the stored long reads $VAR_EXACT, expected long:$EXPECT_LONG"
+    long_digits=$(sed -n 's/^long:\(-*[0-9]*\)$/\1/p' <<<"$VAR_EXACT")
+    [ "$long_digits" = "$EXPECT_LONG" ] || fail "T: the stored long digits are '$long_digits', expected $EXPECT_LONG"
+    ctl wait 10 >/dev/null
+    info $((XS + 1)) $YS "$ZS"
+    expect_value 15 active "T (clamped channel)"
+    probe $((XS + 2)) $YS "$ZS"
+    [ "$PROBE_VALUE" = "15" ] || fail "T: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XS + 2)) $YS "$ZS" "T"
+    typed_set long 9223372036854775807 "long:9223372036854775807" "T (i64 max exact)"
+    ctl wait 10 >/dev/null
+    info $((XS + 1)) $YS "$ZS"
+    expect_value 15 active "T (i64 max channel)"
+    typed_set long -3000000000 "long:-3000000000" "T (negative exact)"
+    ctl wait 10 >/dev/null
+    info $((XS + 1)) $YS "$ZS"
+    expect_value 0 inactive "T (negative channel)"
+    probe $((XS + 2)) $YS "$ZS"
+    [ "$PROBE_VALUE" = "0" ] || fail "T: the probe at the lamp reads $PROBE_VALUE, expected 0"
+    lamp_dark $((XS + 2)) $YS "$ZS" "T (negative)"
+    say "integrateddynamics variable $XS $YS $ZS long 9223372036854775808"
+    ctl wait 12 >/dev/null
+    refusal=$(newest 'invalid long variable value')
+    case "$refusal" in
+        *"invalid long variable value"*) echo "  $refusal" >&2 ;;
+        *) fail "an overflowing long was not refused: ${refusal:-no reply}" ;;
+    esac
+    store_info
+    [ "$VAR_EXACT" = "long:-3000000000" ] || fail "T: the overflow refusal changed the stored long to $VAR_EXACT"
+
     echo "== slice 2: the World Reader, in a roofed Overworld chamber =="
     world_arena
     world_scene
@@ -614,4 +655,4 @@ run() {
 launch
 run
 
-echo "PASS: a Redstone Reader and a World Reader fed a Logic Cable network and a Redstone Writer emitted the strongest reading; a Redstone Reader fed a cable network lit a lamp at level ${EXPECT_A}; the World Reader read light ${EXPECT_WORLD_LIGHT}, rain/clear/thunder, day and night, a placed world-reader item and its default aspect, and the two refusals; a Variable Card in a Variable Store held integer:$EXPECT_TYPED exact through the cable network (probe $EXPECT_TYPED), integer 42 exact with the channel clamped to 15, boolean true/false exact, a negative integer exact, and the two typed refusals"
+echo "PASS: a Redstone Reader and a World Reader fed a Logic Cable network and a Redstone Writer emitted the strongest reading; a Redstone Reader fed a cable network lit a lamp at level ${EXPECT_A}; the World Reader read light ${EXPECT_WORLD_LIGHT}, rain/clear/thunder, day and night, a placed world-reader item and its default aspect, and the two refusals; a Variable Card in a Variable Store held integer:$EXPECT_TYPED exact through the cable network (probe $EXPECT_TYPED), integer 42 exact with the channel clamped to 15, boolean true/false exact, a negative integer exact, the two typed refusals, and long:$EXPECT_LONG exact with the channel clamped to 15 (probe 15), i64-max long exact, a negative long exact with channel 0, and an overflowing long refused with the stored value unchanged"

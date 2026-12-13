@@ -33,11 +33,14 @@ use crate::{CABLE, CARD, STORE};
 
 /// The cable block entity's saved channel value.
 const VALUE_TAG: &str = "value";
-/// A Variable Store's saved typed value: its type name (`integer`/`boolean`)
-/// and the exact value (`var_int` as a long, `var_bool` as a byte).
+/// A Variable Store's saved typed value: its type name (`integer`/`boolean`/
+/// `long`) and the exact value (`var_int`/`var_long` as a long tag, `var_bool`
+/// as a byte). The kind tag selects the payload; a kind switch leaves the old
+/// payload tag in the merged compound, unread.
 const VAR_KIND_TAG: &str = "var_kind";
 const VAR_INT_TAG: &str = "var_int";
 const VAR_BOOL_TAG: &str = "var_bool";
+const VAR_LONG_TAG: &str = "var_long";
 /// A safety cap on one network's cable count (upstream has no limit; a runaway
 /// build must not stall the level tick).
 const MAX_NETWORK: usize = 1024;
@@ -216,6 +219,13 @@ fn typed_at(host: &dyn Host, level: LevelRef, pos: Pos) -> Option<TypedValue> {
                 _ => None,
             }
         }
+        Some(Tag::String(kind)) if kind.to_string_lossy() == "long" => {
+            match data.get(VAR_LONG_TAG) {
+                Some(Tag::Long(value)) => Some(TypedValue::Long(*value)),
+                Some(Tag::Int(value)) => Some(TypedValue::Long(i64::from(*value))),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -242,6 +252,9 @@ fn set_typed_value(
         }
         TypedValue::Boolean(flag) => {
             entries.insert(VAR_BOOL_TAG.into(), Tag::Byte(i8::from(flag)));
+        }
+        TypedValue::Long(number) => {
+            entries.insert(VAR_LONG_TAG.into(), Tag::Long(number));
         }
     }
     let Tag::Compound(entries) = data else {
@@ -883,8 +896,8 @@ pub(crate) fn on_run_mod_command(
         "variable" => {
             // The harness path for the logic programmer's value entry (a gap): it
             // writes a store at any loaded coordinates with no card cost, so it
-            // requires the operator level like `part`/`aspect`. Only the integer
-            // and boolean types this slice carries parse; every other type is
+            // requires the operator level like `part`/`aspect`. Only the integer,
+            // boolean and long types this slice carries parse; every other type is
             // refused by name instead of being stored lossily.
             if event.source.permission().level() < 2 {
                 reply(
@@ -907,15 +920,15 @@ pub(crate) fn on_run_mod_command(
             let Some(type_name) = word(invocation, "type") else {
                 reply(
                     host,
-                    "Integrated Dynamics: unknown variable type (integer|boolean)",
+                    "Integrated Dynamics: unknown variable type (integer|boolean|long)",
                 );
                 return Flow::Cancel;
             };
-            if type_name != "integer" && type_name != "boolean" {
+            if type_name != "integer" && type_name != "boolean" && type_name != "long" {
                 reply(
                     host,
                     &format!(
-                        "Integrated Dynamics: unknown variable type {type_name} (integer|boolean)"
+                        "Integrated Dynamics: unknown variable type {type_name} (integer|boolean|long)"
                     ),
                 );
                 return Flow::Cancel;
@@ -923,7 +936,7 @@ pub(crate) fn on_run_mod_command(
             let Some(raw) = word(invocation, "value") else {
                 reply(
                     host,
-                    "Integrated Dynamics: invalid variable value (integer|boolean)",
+                    "Integrated Dynamics: invalid variable value (integer|boolean|long)",
                 );
                 return Flow::Cancel;
             };

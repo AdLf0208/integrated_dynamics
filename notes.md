@@ -10,12 +10,14 @@ Provenance, the jar inventory and the upstream behaviour:
 [`FINDINGS.md`](FINDINGS.md). The jar is kept at
 `ports/_shared/carry-work/integrateddynamics/`.
 
-**Package version 0.2.3** — slice 3 (the Variable Store minimum) on the **recut pin
+**Package version 0.2.4** — slice 4 (the `long` typed value) on the **recut pin
 `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** + horizon-mixins
-`e59da9094f0c2fdda6c627fe9eff22dec6a906f0` (the 2026-12-09 campaign pin; slice 2's 0.2.2 was
-built at the retired `0a875da`, 0.2.0/0.2.1 at `0b14f8a`). `src/runtime.rs` grew by slice 3's
-typed-value rules; a new slice is the recorded reason to extend it
-([slice 3](#slice-3--recut-to-11cd443-the-variable-store-minimum)).
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0` (the 2026-12-09 campaign pin; slice 3's 0.2.3 added
+the Variable Store minimum at the same pin, slice 2's 0.2.2 was built at the retired `0a875da`,
+0.2.0/0.2.1 at `0b14f8a`). `src/runtime.rs` grew by slices 3–4's typed-value rules; a new slice
+is the recorded reason to extend it
+([slice 3](#slice-3--recut-to-11cd443-the-variable-store-minimum),
+[slice 4](#slice-4-the-long-typed-value)).
 
 **Class + tier:** `content` / **`deep`** (ledger row; provenance
 `ports/_shared/source-map/atm10-sources.csv`). Approach per Horizon's
@@ -112,11 +114,12 @@ of it; what it would have provided and how the slice avoids it:
 
 ### Gaps (next slices)
 
-1. the **variable system**: slice 3 carries its minimum (a Variable Store holding
-   one exact integer or boolean value, a Variable Card that creates it);
+1. the **variable system**: slices 3–4 carry its minimum (a Variable Store holding
+   one exact integer, boolean or long value, a Variable Card that creates it);
    logic programmer, materializer, proxy, delay, variable transformers and every
-   other typed value (string, list, long, double, NBT, operators) stand as
-   `blocked(typed-value: <part>)`;
+   other typed value (string, list, double, NBT, operators) stand as
+   `blocked(typed-value: <part>)`, with string/list under
+   `blocked(typed-value: value-types)`;
 2. the remaining parts (inventory/fluid/energy/entity/machine/audio/
    network/effect/panel/connector) and the **facade**/fake-cable placement —
    the World Reader shipped in slice 2, the other reader/writer families stand;
@@ -289,7 +292,7 @@ carry is recorded `blocked(typed-value: <part>)` instead of being faked.
 | `/integrateddynamics variable` refusals | **tested** | e2e S (type `string`, non-store position) |
 | `/integrateddynamics info` on a store | **tested** | e2e Q/R parsed exact every write |
 | cable network + World Reader six aspects (slices 1–2) | **tested same run** | e2e A–P on the recut bytes |
-| other value types (string/list/long/double/NBT/operators/stacks) | **blocked(typed-value: value-types)** | refused by name in e2e S; storage is two tags only |
+| other value types (string/list/double/NBT/operators/stacks) | **blocked(typed-value: value-types)** | refused by name in e2e S; storage is the integer/boolean/long tags only (`long` itself is slice 4, tested in e2e T) |
 | logic programmer, materializer, proxy, delay, variable transformers, store slots/menu | **blocked(typed-value: logic-programmer / materializer / proxy / delay / variable-transformer / variable-store-slots)** | no SDK surface (gate census); screens are gap 3 |
 | `variablestore` / `variable` recipes | **not carried** | the store recipe needs the uncarried crystallised menril block; cards are given/clicked in the harness, as the part items are |
 
@@ -302,16 +305,82 @@ carry is recorded `blocked(typed-value: <part>)` instead of being faked.
    `env -C` form). **Green**: `TypedValue` + parse/exact/redstone rules, 28
    tests pass forwarded.
 
+## Slice 4: the long typed value
+
+**Chosen from** gap 1's remainder (`blocked(typed-value: value-types)` for the
+World Reader's uncarried long aspects), gate-first at pin `11cd443` (logged in
+`ports/_shared/evidence/integrateddynamics-longvalue/gate.log`). Upstream at tag
+`1.21.1-1.38.2` (commit `807508c12286c26dd7d97b059bdb450f18af6ca8`, the pack jar's
+`ValueTypeLong.class` present): the type is named `long`
+(`ValueTypeLong.java:26`), its default is `0L` (:31), it serializes to a
+`LongTag` and deserializes only `TAG_LONG` (:40-51), and `parseString` is
+`Long.parseLong` with refusal on `NumberFormatException` (:59-66) — a signed
+64-bit exact value (`private final long value`, :169). Its sibling `integer` is
+a Java `int` (`Integer.parseInt`, `IntTag`), so `long` is a distinct type, not
+an alias. The World Reader's `time`/`totaltime` aspects are its long readers
+(`Aspects.java:802-809`, `Level::getDayTime`/`getGameTime`). Upstream has no
+long-to-redstone writer aspect (the redstone write builders cover boolean and
+integer only, `AspectWriteBuilders.java:262-265`), so the channel clamp below is
+this port's slice-3 extension applied to long, as the slice brief requires.
+The `11cd443` SDK has no typed-value or variable-store surface (grep over its
+crates finds only unrelated "typed value" doc hits) — absent, and not needed:
+the store's block entity already proves `Tag::Long` storage for the integer
+payload. The extension points are port-owned: `runtime::TypedValue`
+(parse/type_name/exact_string/redstone_level), `support::typed_at` /
+`set_typed_value` (`var_kind` + `var_long`), and the `variable` command's type
+gate. String and list stay `blocked(typed-value: value-types)` and were not
+attempted.
+
+### What the slice does
+
+- **`TypedValue::Long(i64)`** — a distinct variant beside `Integer`/`Boolean`:
+  `parse("long", …)` is exact signed 64-bit (`3000000000`, `i64::MIN`/`MAX`
+  round-trip; overflow and non-numeric text parse to `None`, as upstream's
+  `Long.parseLong` refuses), `type_name` is `long`, and the exact readout is
+  `long:<digits>` (a long 42 is not an integer 42).
+- **Store** — `var_kind=long` with the payload in `var_long` as a `Tag::Long`;
+  `/integrateddynamics variable <pos> long <value>` (operator-only) writes it
+  and `/integrateddynamics info <pos>` reads it back exact. An overflowing
+  value is refused by name and the stored value is unchanged.
+- **Through the cable network** — a touching store's long feeds the channel as
+  its redstone level, clamped 0..15 like the integer (3000000000 stays exact in
+  the store and reads 15 on the cable and the probe; a negative long reads
+  exact with channel 0).
+
+### Coverage (slice 4)
+
+| family in the jar | state | where |
+|---|---|---|
+| typed long exact beyond i32 (`long:3000000000`) | **tested** | e2e T (parsed digits exact on the store read-back, cable value 15, probe 15, lamp lit) |
+| typed long at the range edge (`long:9223372036854775807`) | **tested** | e2e T (exact in store, channel 15) |
+| typed negative long (`long:-3000000000`) | **tested** | e2e T (exact in store, channel/probe 0, lamp dark) |
+| typed long overflow refusal (9223372036854775808) | **tested** | e2e T (`invalid long variable value`, stored long unchanged) |
+| typed integer/boolean + refusals (slice 3) | **tested same run** | e2e Q/R/S on the 0.2.4 bytes |
+| cable network + World Reader six aspects (slices 1–2) | **tested same run** | e2e A–G and H–P on the 0.2.4 bytes |
+| other value types (string/list/double/NBT/operators/stacks) | **blocked(typed-value: value-types)** | refused by name in e2e S; unchanged by this slice |
+| World `time`/`totaltime` long aspects | **not ported** | they are long reads of day/game time; the one-integer channel cannot carry them exact (gap 1/8) |
+
+### Red → green (slice 4, TDD)
+
+1. **Red** `runtime::tests::a_typed_long_keeps_its_exact_value_beyond_i32` (and
+   `a_typed_long_reads_as_its_redstone_level`): `error[E0599]: no variant or
+   associated item named Long found for enum TypedValue` ×9, exit 101,
+   forwarded (`sdk-test-red-forwarded.log` in
+   `ports/_shared/evidence/integrateddynamics-longvalue/`). **Green**:
+   `TypedValue::Long` + parse/exact/redstone rules, 30 tests pass forwarded.
+
 ## Next slice
 
-From gap 1's remainder, the smallest gated step is the **logic programmer's
-value-entry on the store**: a second typed value type only if a family in the
-jar needs it exact (the World Reader's eight uncarried aspects need long/
-string/list values — `blocked(typed-value: value-types)` above), otherwise the
-**remaining reader/writer part families** (gap 2, inventory/fluid/energy)
-which read through the same right-click + operator-command harness shape.
-In-game assertion either way: place the part/block, write its value, and read
-the exact parsed reply plus the writer's probe level (not just a lamp).
+From gap 2: the **remaining reader/writer part families** (inventory, fluid,
+energy) on the same right-click + operator-command harness shape — the first
+of them whose reading fits the one-integer channel exact (an inventory
+count, clamped like every other reading). String and list stay
+`blocked(typed-value: value-types)`: no carried family yet needs their exact
+read-back beyond the channel, and the World Reader's string/list aspects
+(`name`/`players`) have no channel shape. In-game assertion: place the part,
+give its target a known contents-level, and read the exact parsed `info`
+value plus the writer's probe level (not just a lamp), with an empty-target
+differential at 0 and a `SELFTEST` inversion that fails.
 
 ## Pin migration to `0a875da` (2026-11-21)
 
@@ -655,6 +724,13 @@ Logs: `ports/_shared/evidence/integrateddynamics/`.
 | **0.2.3 package check** | `cargo horizon-mod check integrateddynamics.hmod` | exit 0, forwarded — `repin-11cd443/sdk-check-forwarded.log` |
 | **0.2.3 fits, the pin** | `cargo horizon-mod fits … --build 11cd443` | `11cd443  made for` — `repin-11cd443/sdk-fits-local.log` (forwarded fits failed exit 2 on the remote SDK download, `sdk-fits-forwarded.log`) |
 | **0.2.3 fits, a different build** | `cargo horizon-mod fits … --build 0a875da` and `--build 0b14f8a` | **unavailable at this pin**: `error: no SDK release for a build starting 0a875da` / `…0b14f8a` (exit 2, `sdk-fits-different-build.log`) — the 11cd443 channel carries no retired-build SDK, so no different-build fits leg can be run; the pin-leg above is the fits proof |
+| **0.2.4 tests (long)** | `cargo test` at `11cd443` | **30 passed**, 0 failed (22 runtime + 8 support) — `integrateddynamics-longvalue/sdk-test-forwarded.log` (red: forwarded `sdk-test-red-forwarded.log`, E0599 exit 101) |
+| **0.2.4 lints** | `cargo clippy --all-targets -- -D warnings` | exit 0, **0 warnings**, forwarded — `integrateddynamics-longvalue/sdk-clippy-forwarded.log` |
+| **0.2.4 formatting** | `cargo fmt --check` | clean, forwarded (forwarded check first failed with two diffs, exit 1; those exact diffs applied, then forwarded check clean) — `integrateddynamics-longvalue/sdk-fmt-forwarded.log`, `sdk-fmt.log` |
+| **0.2.4 reproducibility** | `rm -f Cargo.lock` before each build, `cmp` both | **byte-identical** (`a9347081…cc1`, 56,323 B) — `integrateddynamics-longvalue/build1-forwarded.log`, `build2-forwarded.log` (both forwarded) |
+| **0.2.4 package check** | `cargo horizon-mod check integrateddynamics.hmod` | exit 0, forwarded — `integrateddynamics-longvalue/sdk-check-forwarded.log` |
+| **0.2.4 fits, the pin** | `cargo horizon-mod fits … --build 11cd443` | `11cd443  made for` — forwarded fits failed exit 2 (`no SDK release`), scoped-local for that exact step — `integrateddynamics-longvalue/sdk-fits-forwarded.log`, `sdk-fits-local.log` |
+| **0.2.4 fits, a different build** | `cargo horizon-mod fits … --build 0a875da` | **unavailable at this pin**: `error: no SDK release for a build starting 0a875da` (exit 2, scoped-local) — `integrateddynamics-longvalue/sdk-fits-different-build.log`; the pin-leg above is the fits proof |
 | **0.2.2 tests** | `cargo test` at `0a875da` | **24 passed**, 0 failed (16 runtime + 8 support) — `sdk-test.log` |
 | **0.2.2 lints** | `cargo clippy --all-targets -- -D warnings` | exit 0, **0 warnings** — `sdk-clippy.log` |
 | **0.2.2 formatting** | `cargo fmt --check` | clean — `sdk-fmt.log` |
@@ -717,6 +793,13 @@ the World Reader's rules (16 runtime tests, 8 support tests).
 Variable Card item, their models/textures and the store loot table), no
 `Cargo.lock` inside, built twice byte-identical at `11cd443`.
 
+**0.2.4 deliverable:** `ports/integrateddynamics/integrateddynamics.hmod`,
+**56,323 B**, SHA-256
+`a9347081c0e85791d1ff0ae337865e3b3cc720eece9445c27388cda883095cc1`,
+**59 entries** (the 0.2.3 trees plus the `long` typed value in the store and
+the updated README), no `Cargo.lock` inside, built twice byte-identical
+forwarded at `11cd443`.
+
 ### The in-game ladder
 
 `ports/tools/launcher-game.sh build integrateddynamics` (Nightly `0a875da`,
@@ -739,6 +822,19 @@ Fresh legs on the recut 0.2.3 bytes (`11cd443` launcher game, logs in
 | selftest: `SELFTEST=T` (phase Q demands `integer:8`; the store holds 7) | `repin-11cd443/e2e-selftest.log` | **FAIL** `Q: the stored variable is integer:7, expected integer:8` + `EXIT:1` |
 | control: the same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `repin-11cd443/e2e-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
 | `check-e2e-logs.py integrateddynamics --strict` | — | `logs=11 ok=11`, exit 0 (the two pre-reconcile one-line logs gained their true `EXIT:1` — they exited 1 at the missing-client check before any EXIT trap existed; the canonical `integrateddynamics-e2e/` logs are untouched and also pass strict) |
+| `check-slice.py integrateddynamics --strict` | — | `ok`, exit 0 |
+
+Fresh legs on the 0.2.4 bytes (`11cd443` launcher game, logs in
+`integrateddynamics-longvalue/`, copies as `e2e-longvalue-*.log` in
+`repin-11cd443/`):
+
+| Leg | Log | Result |
+|---|---|---|
+| package leg | `e2e-longvalue-default.log` | **PASS** + `EXIT:0`: A–G (redstone), Q–S (typed store), T (long: `3000000000` exact with channel/probe clamped 15, i64-max exact, `-3000000000` exact with channel 0, overflow refused with the stored value unchanged), H–P (World Reader six aspects) — same run |
+| selftest: `SELFTEST=L` (phase T demands `long:2999999999`; the store holds 3000000000) | `e2e-longvalue-selftest.log` | **FAIL** `T (exact long): the stored variable is long:3000000000, expected long:2999999999` + `EXIT:1` |
+| control: the same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-longvalue-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
+| forwarded e2e attempt (scoped-local followed, launcher env) | `integrateddynamics-longvalue/e2e-forwarded.log` | `missing horizon-client` + `EXIT:1` (remote has no launcher game for this port), then the local legs above passed |
+| `check-e2e-logs.py integrateddynamics --strict` | — | `logs=14 ok=14`, exit 0 (the two pre-reconcile one-line logs carry their recorded `EXIT:1` again; the canonical `integrateddynamics-e2e/` logs are untouched and also strict-green, 5 ok) |
 | `check-slice.py integrateddynamics --strict` | — | `ok`, exit 0 |
 
 Harness facts this leg taught (kept for the next slice):
@@ -773,9 +869,13 @@ renderer, per-face channels). Recorded for this migration and slice 2:
   a placed part defaults to `light` because the selecting screen is gap 3, and the
   command is operator-only;
 - the World Reader carries the six aspects that fit a redstone level; the other
-  eight need typed values beyond integer/boolean (gap 1, `blocked(typed-value: value-types)`);
-- slice 3's Variable Store holds one integer or boolean value, written by the
-  operator command (the logic programmer is `blocked(typed-value: logic-programmer)`);
+  eight stand (the long store type of slice 4 does not give the channel an exact
+  long readout for `time`/`totaltime`), still `blocked(typed-value: value-types)`
+  for the aspects whose types the store does not carry;
+- the Variable Store holds one integer, boolean or long value (slices 3–4),
+  written by the operator command (the logic programmer is
+  `blocked(typed-value: logic-programmer)`; string/list stay
+  `blocked(typed-value: value-types)`);
   a store touching a cable feeds the network channel, but parts still share the
   one strongest-reading channel — no per-part variable binding yet;
 - the channel mirror is per level and dropped on `level_unload`; a cable that
@@ -787,7 +887,16 @@ renderer, per-face channels). Recorded for this migration and slice 2:
 
 ## Changelog for the resubmission
 
-> Version 0.2.3 recuts the package to the campaign pin **`11cd443`** and adds
+> Version 0.2.4 adds slice 4, the `long` typed value: a Variable Store can now
+> hold one exact signed 64-bit long (for example 3000000000) besides its
+> integer or boolean, read back exact with digits intact while an adjacent
+> cable network carries its level clamped to 15; a negative long reads exact
+> with channel 0, and a value outside the 64-bit range is refused with the
+> stored value unchanged. Every other value type still stands blocked
+> (string and list under blocked(typed-value: value-types)). Proven in game
+> on the 0.2.4 bytes in the same run as every earlier leg; SELFTEST=L inverts
+> the long expectation and fails. Version 0.2.3 recuts the package to the
+> campaign pin **`11cd443`** and adds
 > **slice 3, the Variable Store minimum**: the `variablestore` block holding one
 > exact typed integer or boolean value, the `variable` card item that creates
 > an `integer:0` value in an empty store, `/integrateddynamics variable` to set

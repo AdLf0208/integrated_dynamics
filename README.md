@@ -1,4 +1,4 @@
-# Integrated Dynamics → Horizon (slices 1–2)
+# Integrated Dynamics → Horizon (slices 1–4)
 
 A Horizon port of **Integrated Dynamics 1.38.2** (`CyclopsMC/IntegratedDynamics`,
 **MIT**), Minecraft 1.21.1 NeoForge, from the exact ATM10 pack jar.
@@ -14,10 +14,21 @@ the block it faces, the weather (clear / rain / thunder) or the day cycle (day /
 night) into the same channel, so a writer can switch on the light level, rain or
 midnight. It carries the six World aspects whose value fits a redstone level.
 
-What is not here: the variable store, logic programmer, materializer, proxy,
-delay, the other part families, the machines, the menril resource chain beyond the
-crystallized chunk the cable recipe needs, screens, energy consumption and the
-multipart cable renderer. See `notes.md` for the slice boundary and the gaps.
+**Slice 3 is the Variable Store minimum:** a Variable Store block holding one
+exact typed value (integer or boolean), a Variable Card that creates an
+`integer:0` in an empty store, and `/integrateddynamics variable` to write the
+value; a store touching a cable feeds its redstone level (clamped 0..15) into
+the network channel while the stored value itself stays exact.
+
+**Slice 4 adds the `long` typed value:** exact signed 64-bit values (for
+example `long:3000000000`) read back exact in the store while the channel
+clamps to 15, and values outside the 64-bit range are refused.
+
+What is not here: the logic programmer, materializer, proxy, delay, every other
+typed value (string, list, double, NBT, operators), the other part families,
+the machines, the menril resource chain beyond the crystallized chunk the
+cable recipe needs, screens, energy consumption and the multipart cable
+renderer. See `notes.md` for the slice boundary and the gaps.
 
 ## The package
 
@@ -25,7 +36,7 @@ One flat `.hmod` (Horizon mod API 0.2), content and code together:
 
 ```text
 integrateddynamics.hmod
-  horizon-mod.toml   the manifest and the only identity (0.2.2)
+  horizon-mod.toml   the manifest and the only identity (0.2.4)
   Cargo.toml         horizon-mod-api from .horizon/sdk/ (fetched, never shipped)
   src/lib.rs         the one #[mod_api::horizon_mod] impl Hooks + the cable's Parts
   src/runtime.rs     the pure cable and World Reader rules
@@ -40,7 +51,7 @@ The pre-migration `.hnmod` and its `mixins/` tree are kept, not shipped, under
 
 ## Building and checking
 
-The package pins Horizon `0a875da91dbb0fdcb7ba8c42c11341aa229af51a` + horizon-mixins
+The package pins Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + horizon-mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0` (game 26.3).
 
 ```sh

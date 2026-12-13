@@ -230,17 +230,21 @@ pub fn world_reading(aspect: WorldAspect, view: WorldView) -> u8 {
 }
 
 /// One typed value held by a Variable Store: the minimum of upstream's typed
-/// value layer (its integer and boolean value types) that this slice carries.
-/// The value itself is stored exact (an integer of 42 stays 42); only the
-/// redstone level a cable network reads from it clamps to 0..15, as upstream's
-/// writer conversion does. Every other value type (string, list, long, double,
-/// NBT, operators, item/fluid stacks) stays `blocked(typed-value: <type>)`.
+/// value layer (its integer, boolean and long value types) that this slice
+/// carries. The value itself is stored exact (an integer of 42 stays 42, a long
+/// of 3000000000 stays 3000000000); only the redstone level a cable network
+/// reads from it clamps to 0..15, as upstream's writer conversion does. Every
+/// other value type (string, list, double, NBT, operators, item/fluid stacks)
+/// stays `blocked(typed-value: value-types)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypedValue {
     /// An exact integer value.
     Integer(i64),
     /// An exact boolean value.
     Boolean(bool),
+    /// An exact long value: a signed 64-bit integer (upstream's Java `long`,
+    /// `Long.parseLong`/`LongTag`), distinct from the integer type above.
+    Long(i64),
 }
 
 impl TypedValue {
@@ -249,6 +253,7 @@ impl TypedValue {
     pub fn parse(type_name: &str, raw: &str) -> Option<TypedValue> {
         match type_name {
             "integer" => raw.parse::<i64>().ok().map(TypedValue::Integer),
+            "long" => raw.parse::<i64>().ok().map(TypedValue::Long),
             "boolean" => match raw {
                 "true" => Some(TypedValue::Boolean(true)),
                 "false" => Some(TypedValue::Boolean(false)),
@@ -258,29 +263,31 @@ impl TypedValue {
         }
     }
 
-    /// The saved type name of this value (`integer` or `boolean`).
+    /// The saved type name of this value (`integer`, `boolean` or `long`).
     pub fn type_name(self) -> &'static str {
         match self {
             TypedValue::Integer(_) => "integer",
             TypedValue::Boolean(_) => "boolean",
+            TypedValue::Long(_) => "long",
         }
     }
 
-    /// The exact readout of this value, `integer:42` or `boolean:true`: the
-    /// string the store reports, so a reader can compare the stored typed
-    /// value itself, not only the redstone level it produces.
+    /// The exact readout of this value, `integer:42`, `boolean:true` or
+    /// `long:3000000000`: the string the store reports, so a reader can compare
+    /// the stored typed value itself, not only the redstone level it produces.
     pub fn exact_string(self) -> String {
         match self {
             TypedValue::Integer(value) => format!("integer:{value}"),
             TypedValue::Boolean(value) => format!("boolean:{value}"),
+            TypedValue::Long(value) => format!("long:{value}"),
         }
     }
 
-    /// The redstone level this value gives a cable network: an integer clamped
-    /// to 0..15, a boolean as 15/0 (upstream's boolean-to-redstone rule).
+    /// The redstone level this value gives a cable network: an integer or long
+    /// clamped to 0..15, a boolean as 15/0 (upstream's boolean-to-redstone rule).
     pub fn redstone_level(self) -> u8 {
         match self {
-            TypedValue::Integer(value) => value.clamp(0, 15) as u8,
+            TypedValue::Integer(value) | TypedValue::Long(value) => value.clamp(0, 15) as u8,
             TypedValue::Boolean(true) => BOOLEAN_LEVEL,
             TypedValue::Boolean(false) => 0,
         }
@@ -668,9 +675,48 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_long_keeps_its_exact_value_beyond_i32() {
+        // Upstream `long` is a Java long (ValueTypeLong: Long.parseLong, LongTag),
+        // distinct from `integer` (Java int). 3000000000 does not fit an i32.
+        let value = TypedValue::parse("long", "3000000000").expect("a long typed value parses");
+        assert_eq!(value, TypedValue::Long(3_000_000_000));
+        assert_eq!(value.exact_string(), "long:3000000000");
+        assert_eq!(value.type_name(), "long");
+        // Distinctness: a long 42 is not an integer 42.
+        assert_ne!(TypedValue::Long(42), TypedValue::Integer(42));
+        // A negative long is stored exact; only its redstone level clamps.
+        let negative = TypedValue::parse("long", "-3000000000").expect("a negative long parses");
+        assert_eq!(negative.exact_string(), "long:-3000000000");
+        assert_eq!(negative.redstone_level(), 0);
+        // The full signed 64-bit range round-trips exact.
+        assert_eq!(
+            TypedValue::parse("long", "9223372036854775807"),
+            Some(TypedValue::Long(i64::MAX))
+        );
+        assert_eq!(
+            TypedValue::parse("long", "-9223372036854775808"),
+            Some(TypedValue::Long(i64::MIN))
+        );
+    }
+
+    #[test]
+    fn a_typed_long_reads_as_its_redstone_level() {
+        assert_eq!(TypedValue::Long(7).redstone_level(), 7);
+        assert_eq!(TypedValue::Long(3_000_000_000).redstone_level(), 15);
+        assert_eq!(TypedValue::Long(i64::MAX).redstone_level(), 15);
+        assert_eq!(TypedValue::Long(0).redstone_level(), 0);
+        assert_eq!(TypedValue::Long(i64::MIN).redstone_level(), 0);
+    }
+
+    #[test]
     fn an_unported_typed_value_type_is_refused() {
         assert_eq!(TypedValue::parse("integer", "seven"), None);
         assert_eq!(TypedValue::parse("boolean", "yes"), None);
+        // Overflow beyond the Java long range and non-numeric text are refused,
+        // as upstream's Long.parseLong throws NumberFormatException.
+        assert_eq!(TypedValue::parse("long", "9223372036854775808"), None);
+        assert_eq!(TypedValue::parse("long", "-9223372036854775809"), None);
+        assert_eq!(TypedValue::parse("long", "seven"), None);
         assert_eq!(TypedValue::parse("string", "hello"), None);
         assert_eq!(TypedValue::parse("list", "1"), None);
     }
