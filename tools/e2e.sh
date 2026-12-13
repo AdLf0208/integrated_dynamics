@@ -48,13 +48,21 @@
 #     9223372036854775807) while the channel clamps to 15; a negative long reads
 #     back exact with channel 0; an overflowing long is refused and the stored
 #     value is unchanged.
+#  U  an Inventory Reader facing a chest reads its exact item count
+#     (`inventories east=count:N`, unclamped) into the cable channel (clamped
+#     0..15): 7 items read 7 at the cable and the writer's probe, 25 items read
+#     exact 25 with the channel/probe clamped to 15, an empty chest reads 0
+#     (the differential); right-clicking a cable face with the Inventory
+#     Reader item places it; an uncarried inventory aspect is refused.
 #
 # SELFTEST=1 flips phase H's expected light level (the World Reader gives 15, the
 # run demands 14): the new family's assertion must FAIL. SELFTEST=A does the same
 # for phase A's redstone value. SELFTEST=T flips phase Q's expected integer (the
 # store holds 7, the run demands 8): the typed family's assertion must FAIL.
 # SELFTEST=L flips phase T's expected long (the store holds 3000000000, the run
-# demands 2999999999): the long family's assertion must FAIL.
+# demands 2999999999): the long family's assertion must FAIL. SELFTEST=I flips
+# phase U's expected count (the chest holds 7, the run demands 8): the
+# inventory family's assertion must FAIL.
 set -Eeuo pipefail
 export LC_ALL=C
 [ -z "${ID_DEBUG:-}" ] || set -x
@@ -82,11 +90,13 @@ EXPECT_A=${EXPECT_A:-15}
 EXPECT_WORLD_LIGHT=${EXPECT_WORLD_LIGHT:-15}
 EXPECT_TYPED=${EXPECT_TYPED:-7}
 EXPECT_LONG=${EXPECT_LONG:-3000000000}
+EXPECT_INV=${EXPECT_INV:-7}
 case "$SELFTEST" in
     1) EXPECT_WORLD_LIGHT=14 ;;   # the World Reader reads 15; H must fail
     A|a) EXPECT_A=14 ;;           # the Redstone Reader reads 15; A must fail
     T|t) EXPECT_TYPED=8 ;;        # the Variable Store holds 7; Q must fail
     L|l) EXPECT_LONG=2999999999 ;; # the Variable Store holds 3000000000; T must fail
+    I|i) EXPECT_INV=8 ;;          # the chest holds 7 items; U must fail
 esac
 
 [ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL (run launcher-game.sh env <mod>)" >&2; exit 1; }
@@ -253,6 +263,33 @@ typed_set() { # typed_set TYPE RAW EXPECTED_EXACT LABEL
     ctl wait 12 >/dev/null
     store_exact
     [ "$VAR_EXACT" = "$3" ] || fail "$4: the stored variable is $VAR_EXACT, expected $3"
+}
+
+# Inventory-local helpers (slice 5): the chest the Inventory Reader faces, in
+# the End at XI/YI/ZI; its reader cable is one west of it.
+XI=$((X0 + 10))
+YI=$Y
+ZI=10
+inv_exact() { # parse the exact count (`east=count:25`) from the newest inventories line
+    local line
+    line=$(newest 'inventories ')
+    INV_COUNT=$(sed -n 's/.*east=count:\([0-9][0-9]*\).*/\1/p' <<<"${line:-}")
+    echo "  ${line:-no inventories reply}" >&2
+    [ -n "$INV_COUNT" ] || fail "the inventories readout did not parse: ${line:-no reply}"
+}
+
+expect_inv() { # expect_inv EXPECTED LABEL
+    [ "$INV_COUNT" = "$1" ] || fail "$2: the exact inventory count is $INV_COUNT, expected $1"
+}
+
+chest_fill() { # chest_fill SLOT ITEM COUNT
+    ctl command "execute in minecraft:the_end run item replace block $XI $YI $ZI container.$1 with $2 $3" >/dev/null
+    ctl wait 8 >/dev/null
+}
+
+chest_clear() { # chest_clear SLOT
+    ctl command "execute in minecraft:the_end run item replace block $XI $YI $ZI container.$1 with minecraft:air" >/dev/null
+    ctl wait 8 >/dev/null
 }
 
 expect_value() { # expect_value VALUE STATUS LABEL
@@ -530,6 +567,90 @@ run() {
     store_info
     [ "$VAR_EXACT" = "long:-3000000000" ] || fail "T: the overflow refusal changed the stored long to $VAR_EXACT"
 
+    echo "== U: an Inventory Reader counts a chest's items exact (channel clamped) =="
+    set_block $((XI - 2)) $YI $ZI "integrateddynamics:cable[part_west=writer]"
+    set_block $((XI - 3)) $YI $ZI "minecraft:redstone_lamp"
+    set_block $((XI - 1)) $YI $ZI "integrateddynamics:cable[part_east=inventory_reader]"
+    set_block "$XI" $YI $ZI "minecraft:chest"
+    ctl wait 10 >/dev/null
+    info $((XI - 1)) $YI $ZI
+    expect_value 0 inactive "U (empty chest channel)"
+    inv_exact
+    expect_inv 0 "U (empty chest differential)"
+    local inv_aspects
+    inv_aspects=$(newest 'aspects ')
+    echo "  ${inv_aspects:-no aspects line}" >&2
+    case "$inv_aspects" in
+        *east=count*) ;;
+        *) fail "U: the info aspects line does not report east=count: ${inv_aspects:-no reply}" ;;
+    esac
+    lamp_dark $((XI - 3)) $YI $ZI "U (empty chest)"
+    chest_fill 0 minecraft:stone 7
+    ctl wait 10 >/dev/null
+    info $((XI - 1)) $YI $ZI
+    expect_value "$EXPECT_INV" active "U (7 items channel)"
+    inv_exact
+    expect_inv "$EXPECT_INV" "U (7 items exact)"
+    probe $((XI - 3)) $YI $ZI
+    [ "$PROBE_VALUE" = "$EXPECT_INV" ] || fail "U: the probe at the lamp reads $PROBE_VALUE, expected $EXPECT_INV"
+    lamp_lit $((XI - 3)) $YI $ZI "U (7 items)"
+    chest_fill 0 minecraft:stone 20
+    chest_fill 1 minecraft:dirt 5
+    ctl wait 10 >/dev/null
+    info $((XI - 1)) $YI $ZI
+    expect_value 15 active "U (25 items clamped channel)"
+    inv_exact
+    expect_inv 25 "U (25 items exact)"
+    probe $((XI - 3)) $YI $ZI
+    [ "$PROBE_VALUE" = "15" ] || fail "U: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XI - 3)) $YI $ZI "U (25 items)"
+    chest_clear 0
+    chest_clear 1
+    ctl wait 10 >/dev/null
+    info $((XI - 1)) $YI $ZI
+    expect_value 0 inactive "U (cleared chest channel)"
+    inv_exact
+    expect_inv 0 "U (cleared chest exact)"
+    lamp_dark $((XI - 3)) $YI $ZI "U (cleared chest)"
+    say "integrateddynamics aspect $((XI - 1)) $YI $ZI east count"
+    ctl wait 8 >/dev/null
+    local inv_reply
+    inv_reply=$(newest '\): aspect ')
+    echo "  ${inv_reply:-no aspect reply}" >&2
+    case "$inv_reply" in
+        *"aspect count"*) ;;
+        *) fail "U: the aspect command did not report count: ${inv_reply:-no reply}" ;;
+    esac
+    say "integrateddynamics aspect $((XI - 1)) $YI $ZI east slots"
+    ctl wait 12 >/dev/null
+    local inv_refusal
+    inv_refusal=$(newest 'unknown aspect')
+    case "$inv_refusal" in
+        *unknown\ aspect*) echo "  $inv_refusal" >&2 ;;
+        *) fail "U: an uncarried inventory aspect was not refused: ${inv_refusal:-no reply}" ;;
+    esac
+    echo "== U2: right-clicking a cable face with the Inventory Reader item places it =="
+    set_block $((XI + 2)) $((Y + 1)) 12 "integrateddynamics:cable"
+    ctl command "item replace entity @s hotbar.0 with integrateddynamics:part_inventory_reader 2" >/dev/null
+    ctl select 1 >/dev/null
+    ctl wait 4 >/dev/null
+    ctl command "execute in minecraft:the_end run tp @s $((XI + 1)).5 $Y 12.5" >/dev/null
+    ctl wait 8 >/dev/null
+    aim=$(ctl look-at-block $((XI + 2)) $((Y + 1)) 12 west 2>&1) \
+        || fail "cannot aim at the second cable's west face: $(tr -d '\n' <<<"$aim" | cut -c1-300)"
+    reply=$(ctl interact $((XI + 2)) $((Y + 1)) 12 west 2>&1) \
+        || fail "ctl interact on the cable's west face failed: $(tr -d '\n' <<<"$reply" | cut -c1-300)"
+    ctl wait 8 >/dev/null
+    say "integrateddynamics info $((XI + 2)) $((Y + 1)) 12"
+    ctl wait 12 >/dev/null
+    local inv_parts
+    inv_parts=$(newest 'parts ')
+    echo "  $inv_parts" >&2
+    case "$inv_parts" in
+        *west=inventory_reader*) ;;
+        *) fail "the right click did not place the inventory reader on the west face: ${inv_parts:-no reply}" ;;
+    esac
+
     echo "== slice 2: the World Reader, in a roofed Overworld chamber =="
     world_arena
     world_scene
@@ -655,4 +776,4 @@ run() {
 launch
 run
 
-echo "PASS: a Redstone Reader and a World Reader fed a Logic Cable network and a Redstone Writer emitted the strongest reading; a Redstone Reader fed a cable network lit a lamp at level ${EXPECT_A}; the World Reader read light ${EXPECT_WORLD_LIGHT}, rain/clear/thunder, day and night, a placed world-reader item and its default aspect, and the two refusals; a Variable Card in a Variable Store held integer:$EXPECT_TYPED exact through the cable network (probe $EXPECT_TYPED), integer 42 exact with the channel clamped to 15, boolean true/false exact, a negative integer exact, the two typed refusals, and long:$EXPECT_LONG exact with the channel clamped to 15 (probe 15), i64-max long exact, a negative long exact with channel 0, and an overflowing long refused with the stored value unchanged"
+echo "PASS: a Redstone Reader and a World Reader fed a Logic Cable network and a Redstone Writer emitted the strongest reading; a Redstone Reader fed a cable network lit a lamp at level ${EXPECT_A}; the World Reader read light ${EXPECT_WORLD_LIGHT}, rain/clear/thunder, day and night, a placed world-reader item and its default aspect, and the two refusals; a Variable Card in a Variable Store held integer:$EXPECT_TYPED exact through the cable network (probe $EXPECT_TYPED), integer 42 exact with the channel clamped to 15, boolean true/false exact, a negative integer exact, the two typed refusals, and long:$EXPECT_LONG exact with the channel clamped to 15 (probe 15), i64-max long exact, a negative long exact with channel 0, and an overflowing long refused with the stored value unchanged; an Inventory Reader counted a chest exact (empty 0, ${EXPECT_INV} items at the cable and probe, 25 items exact with the channel clamped to 15, cleared 0), placed by right-click, with its aspect selected and an uncarried aspect refused"

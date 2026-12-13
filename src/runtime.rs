@@ -34,6 +34,9 @@ pub enum Part {
     /// A World Reader: samples a world property (light, weather, the day cycle)
     /// of the block on its face into the channel.
     WorldReader,
+    /// An Inventory Reader: samples the item count of the container on its
+    /// face into the channel.
+    InventoryReader,
 }
 
 impl Part {
@@ -44,6 +47,7 @@ impl Part {
             "reader" => Some(Part::Reader),
             "writer" => Some(Part::Writer),
             "world_reader" => Some(Part::WorldReader),
+            "inventory_reader" => Some(Part::InventoryReader),
             _ => None,
         }
     }
@@ -55,6 +59,7 @@ impl Part {
             Part::Reader => "reader",
             Part::Writer => "writer",
             Part::WorldReader => "world_reader",
+            Part::InventoryReader => "inventory_reader",
         }
     }
 }
@@ -123,6 +128,15 @@ impl PartSlots {
             .iter()
             .enumerate()
             .filter(|(_, part)| **part == Part::Reader)
+            .map(|(face, _)| face)
+    }
+
+    /// The faces carrying an inventory reader, in face order.
+    pub fn inventory_reader_faces(&self) -> impl Iterator<Item = usize> {
+        self.0
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| **part == Part::InventoryReader)
             .map(|(face, _)| face)
     }
 
@@ -227,6 +241,64 @@ pub fn world_reading(aspect: WorldAspect, view: WorldView) -> u8 {
         WorldAspect::IsDay => level(view.day),
         WorldAspect::IsNight => level(!view.day),
     }
+}
+
+/// An Inventory Reader aspect: the part of upstream's `Aspects.Read.Inventory`
+/// this slice carries. Upstream registers ten aspects; only the integer ones
+/// (`count`, `slots`, `slotsfilled`) fit the network's one-integer channel
+/// exact, and this slice carries the brief's minimum, `count`. The boolean
+/// aspects would map as 15/0 like the World Reader's; `fillratio` (double),
+/// `itemstacks` (list) and the item-stack slot (object) need typed values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InventoryAspect {
+    /// `read.integer.inventory.count`: the summed stack counts of the
+    /// container on the part's face (0 for an empty or absent inventory).
+    Count,
+}
+
+impl InventoryAspect {
+    /// Every aspect this slice carries, in the order `info` lists them.
+    pub const ALL: [InventoryAspect; 1] = [InventoryAspect::Count];
+
+    /// The aspect a saved aspect name selects; `None` for a name this slice does
+    /// not carry (including `none`, a face that never had one chosen).
+    pub fn from_name(name: &str) -> Option<InventoryAspect> {
+        match name {
+            "count" => Some(InventoryAspect::Count),
+            _ => None,
+        }
+    }
+
+    /// The saved name of this aspect (the cable's `aspect_<face>` value).
+    pub fn name(self) -> &'static str {
+        match self {
+            InventoryAspect::Count => "count",
+        }
+    }
+}
+
+/// The exact item count of an inventory, as upstream's count aspect sums it:
+/// every slot's stack count (an empty slot contributes 0), saturating so a
+/// pathological container cannot overflow the readout.
+pub fn inventory_count(slot_counts: &[u32]) -> u64 {
+    slot_counts
+        .iter()
+        .fold(0u64, |total, count| total.saturating_add(u64::from(*count)))
+}
+
+/// The exact reading an Inventory Reader aspect takes from the per-slot stack
+/// counts of the container on its face (0 for an empty slot, in slot order).
+pub fn inventory_reading(aspect: InventoryAspect, slot_counts: &[u32]) -> u64 {
+    match aspect {
+        InventoryAspect::Count => inventory_count(slot_counts),
+    }
+}
+
+/// The redstone level an exact inventory reading gives a cable network: the
+/// count clamped to 0..15, as upstream's integer-to-redstone conversion reads
+/// through vanilla's signal (the exact count stays the readout).
+pub fn inventory_redstone_level(count: u64) -> u8 {
+    count.min(15) as u8
 }
 
 /// One typed value held by a Variable Store: the minimum of upstream's typed
@@ -719,5 +791,74 @@ mod tests {
         assert_eq!(TypedValue::parse("long", "seven"), None);
         assert_eq!(TypedValue::parse("string", "hello"), None);
         assert_eq!(TypedValue::parse("list", "1"), None);
+    }
+
+    #[test]
+    fn an_inventory_reader_is_a_known_part() {
+        // Upstream's `PartTypeInventoryReader` is placed like any other part item; the cable's
+        // state table must name it, or `/setblock` and the item click cannot place one.
+        assert!(
+            Part::from_name("inventory_reader").is_some(),
+            "the cable's state must accept an inventory reader"
+        );
+        assert_eq!(
+            Part::from_name("inventory_reader").map(Part::name),
+            Some("inventory_reader")
+        );
+    }
+
+    #[test]
+    fn an_inventory_reader_keeps_its_cable_active_and_lists_its_face() {
+        // `status_for` counts any carried part; an inventory reader is a part too, and the
+        // recompute must find only its own faces (never sampling them as redstone/world).
+        let parts = PartSlots::new()
+            .with(2, Part::InventoryReader)
+            .with(3, Part::Reader)
+            .with(5, Part::InventoryReader);
+        assert_eq!(
+            status_for(PartSlots::new().with(2, Part::InventoryReader), 12),
+            Status::Active,
+            "a cable carrying only an inventory reader still has a part"
+        );
+        assert_eq!(
+            parts.inventory_reader_faces().collect::<Vec<_>>(),
+            vec![2, 5]
+        );
+        assert_eq!(parts.reader_faces().collect::<Vec<_>>(), vec![3]);
+        assert!(parts.has_part());
+    }
+
+    #[test]
+    fn the_count_aspect_round_trips_its_name() {
+        // Slice 5 carries upstream's INTEGER_COUNT (`Aspects.Read.Inventory`, the summed
+        // stack counts); the other integer aspects and every typed aspect do not parse here.
+        assert_eq!(InventoryAspect::ALL, [InventoryAspect::Count]);
+        assert_eq!(
+            InventoryAspect::from_name("count"),
+            Some(InventoryAspect::Count)
+        );
+        assert_eq!(InventoryAspect::Count.name(), "count");
+        assert_eq!(InventoryAspect::from_name("slots"), None);
+        assert_eq!(InventoryAspect::from_name("slotsfilled"), None);
+        assert_eq!(InventoryAspect::from_name("empty"), None);
+        assert_eq!(InventoryAspect::from_name("fillratio"), None);
+        assert_eq!(InventoryAspect::from_name("none"), None);
+    }
+
+    #[test]
+    fn an_inventory_count_sums_every_slot_exact_and_clamps_to_the_channel() {
+        // Upstream's count aspect sums `getCount()` over every non-empty slot (0 for an
+        // empty or absent inventory); the exact total is the readout, and only the
+        // redstone level a cable network/work writer sees clamps to 0..15.
+        assert_eq!(inventory_reading(InventoryAspect::Count, &[]), 0);
+        assert_eq!(inventory_reading(InventoryAspect::Count, &[0, 0, 0]), 0);
+        assert_eq!(inventory_reading(InventoryAspect::Count, &[7]), 7);
+        assert_eq!(inventory_reading(InventoryAspect::Count, &[7, 0, 13]), 20);
+        assert_eq!(inventory_count(&[64, 64, 64]), 192);
+        assert_eq!(inventory_redstone_level(0), 0);
+        assert_eq!(inventory_redstone_level(7), 7);
+        assert_eq!(inventory_redstone_level(15), 15);
+        assert_eq!(inventory_redstone_level(20), 15);
+        assert_eq!(inventory_redstone_level(u64::MAX), 15);
     }
 }

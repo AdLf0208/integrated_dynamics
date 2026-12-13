@@ -39,6 +39,9 @@ pub(crate) const WRITER: &str = "integrateddynamics:part_redstone_writer";
 /// The World Reader part item.
 pub(crate) const WORLD_READER: &str = "integrateddynamics:part_world_reader";
 
+/// The Inventory Reader part item.
+pub(crate) const INVENTORY_READER: &str = "integrateddynamics:part_inventory_reader";
+
 /// The Variable Store block (and its item): holds one typed value.
 pub(crate) const STORE: &str = "integrateddynamics:variablestore";
 

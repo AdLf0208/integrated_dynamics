@@ -19,15 +19,16 @@ use std::sync::Mutex;
 use mod_api::{
     BlockChangedEvent, BlockEntityEvent, BlockEntityTickEvent, BlockKey, BlockSignalEvent,
     BlockState, Command, CommandArgumentValue, CommandInvocation, Compound, Direction, Flow, Host,
-    HostTransaction, InteractionResult, IsSignalSourceEvent, ItemPlace, ItemResource, LevelHost,
-    LevelRef, LevelSide, LightLayer, NeighbourUpdate, RegisterCommandsEvent, RunModCommandEvent,
-    ServerHost, Tag, Text, UseItemOnEvent,
+    HostTransaction, ITEMS, InteractionResult, IsSignalSourceEvent, ItemPlace, ItemResource,
+    LevelHost, LevelRef, LevelSide, LightLayer, NeighbourUpdate, RegisterCommandsEvent,
+    RunModCommandEvent, ServerHost, Tag, Text, UseItemOnEvent,
 };
 
 use crate::runtime::{
-    FACE_COUNT, FACE_NAMES, Part, PartSlots, Pos, TypedValue, WorldAspect, WorldView,
-    channel_value, collect_network, face_of_normal, is_signal_source, neighbours, signal_for_face,
-    status_for, world_reading,
+    FACE_COUNT, FACE_NAMES, InventoryAspect, Part, PartSlots, Pos, TypedValue, WorldAspect,
+    WorldView, channel_value, collect_network, face_of_normal, inventory_reading,
+    inventory_redstone_level, is_signal_source, neighbours, signal_for_face, status_for,
+    world_reading,
 };
 use crate::{CABLE, CARD, STORE};
 
@@ -337,6 +338,44 @@ fn world_view(host: &dyn Host, level: LevelRef, target: Pos) -> WorldView {
     }
 }
 
+/// The aspect of the Inventory Reader on `face` of the cable at `pos`: the
+/// saved `aspect_<face>` name, or [`InventoryAspect::Count`] when a part was
+/// placed without one (the part screen is a gap) or an unknown name was saved.
+fn inventory_aspect(host: &dyn Host, level: LevelRef, pos: Pos, face: usize) -> InventoryAspect {
+    let Some(entity) = host.block_entity(level, pos) else {
+        return InventoryAspect::Count;
+    };
+    let data = Tag::Compound(entity.data(host).unwrap_or_default());
+    match data.get(&aspect_tag(face)) {
+        Some(Tag::String(name)) => {
+            InventoryAspect::from_name(&name.to_string_lossy()).unwrap_or(InventoryAspect::Count)
+        }
+        _ => InventoryAspect::Count,
+    }
+}
+
+/// The per-slot stack counts of the container at `target`, reached through
+/// `side` (the target's face toward the cable): upstream's inventory aspects
+/// read the `Capabilities.ItemHandler.BLOCK` of the target block on the part's
+/// side, and the pin answers the same slots through its `ITEMS` capability
+/// handler for the block (the game's own handler over `container_size` /
+/// `container_stack`). An empty slot — or no supported container there at
+/// all — contributes 0, as upstream's null inventory reads count 0.
+fn inventory_counts(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    target: Pos,
+    side: Direction,
+) -> Vec<u32> {
+    let Some(handler) = level.capability(&mut *host, &ITEMS, target, Some(side)) else {
+        return Vec::new();
+    };
+    let size = handler.size(&mut *host);
+    (0..size)
+        .map(|slot| handler.amount(&mut *host, slot))
+        .collect()
+}
+
 /// A placed cable gets a block entity for its channel value
 /// (`EntityBlock.newBlockEntity`).
 pub(crate) fn on_block_entity(
@@ -434,18 +473,19 @@ pub(crate) fn on_level_tick_post(host: &mut dyn ServerHost, level: LevelRef) {
     let mut budget = Budget::new(MAX_CELLS_PER_TICK);
     let mut deferred: Vec<Pos> = Vec::new();
     for start in queued {
-        // The reads borrow the host immutably; the writes below need it mutably,
-        // so each network's plan is complete before anything is written.
+        // The reads borrow the host immutably (each its own short reborrow, so
+        // the inventory capability query below may take it mutably); the writes
+        // below need it mutably, so each network's plan is complete before
+        // anything is written.
         let (network, readings) = {
-            let read: &dyn Host = &*host;
-            if done.contains(&start) || !is_cable(read, level, start) {
+            if done.contains(&start) || !is_cable(&*host, level, start) {
                 continue;
             }
             // A capped walk returns a start-dependent subset of an oversized network, so every
             // other queued cable of that network would walk it again in the same tick. The budget
             // bounds the tick: the starts that do not fit are re-queued for the next one, and
             // every cell a walk returned is excluded from the later starts either way.
-            let walk = |pos: Pos| is_cable(read, level, pos);
+            let walk = |pos: Pos| is_cable(&*host, level, pos);
             let network = collect_network(start, walk, MAX_NETWORK);
             done.extend(network.iter().copied());
             if !budget.take(network.len()) {
@@ -454,7 +494,7 @@ pub(crate) fn on_level_tick_post(host: &mut dyn ServerHost, level: LevelRef) {
             }
             let mut readings = Vec::new();
             for &pos in &network {
-                let Some(parts) = parts_at(read, level, pos) else {
+                let Some(parts) = parts_at(&*host, level, pos) else {
                     continue;
                 };
                 for face in parts.reader_faces() {
@@ -463,27 +503,42 @@ pub(crate) fn on_level_tick_post(host: &mut dyn ServerHost, level: LevelRef) {
                     // toward the cable.
                     let target = neighbours(pos)[face];
                     let toward_cable = Direction::ALL[face].opposite();
-                    readings.push(level.signal(read, target, toward_cable).unwrap_or(0));
+                    readings.push(level.signal(&*host, target, toward_cable).unwrap_or(0));
                 }
                 for face in parts.world_reader_faces() {
                     // A world reader samples the block on its own face too: upstream's
                     // world aspects read `getMaxLocalRawBrightness(target)`.
                     let target = neighbours(pos)[face];
-                    let aspect = world_aspect(read, level, pos, face);
+                    let aspect = world_aspect(&*host, level, pos, face);
                     readings.push(i32::from(world_reading(
                         aspect,
-                        world_view(read, level, target),
+                        world_view(&*host, level, target),
                     )));
                 }
                 // Slice 3: a Variable Store touching this cable feeds its typed
                 // value's redstone level into the same channel, as a reader does.
                 // The stored value itself stays exact in the store (see `info`).
                 for target in neighbours(pos) {
-                    if is_store(read, level, target)
-                        && let Some(value) = typed_at(read, level, target)
+                    if is_store(&*host, level, target)
+                        && let Some(value) = typed_at(&*host, level, target)
                     {
                         readings.push(i32::from(value.redstone_level()));
                     }
+                }
+                // An inventory reader samples the container on its own face through
+                // that block's side toward the cable, as upstream's inventory
+                // aspects read the target's item handler on the part's side. The
+                // exact count feeds only the channel here (clamped 0..15); the
+                // `info` readout reports it exact. (After the immutable reads:
+                // the capability query takes the mutable host.)
+                for face in parts.inventory_reader_faces() {
+                    let target = neighbours(pos)[face];
+                    let aspect = inventory_aspect(&*host, level, pos, face);
+                    let side = Direction::ALL[face].opposite();
+                    let counts = inventory_counts(&mut *host, level, target, side);
+                    readings.push(i32::from(inventory_redstone_level(inventory_reading(
+                        aspect, &counts,
+                    ))));
                 }
             }
             (network, readings)
@@ -621,6 +676,7 @@ pub(crate) fn on_use_item_on(
         crate::READER => Part::Reader,
         crate::WRITER => Part::Writer,
         crate::WORLD_READER => Part::WorldReader,
+        crate::INVENTORY_READER => Part::InventoryReader,
         _ => return None,
     };
     let face = face_of_normal(click.hit.face)?;
@@ -692,7 +748,7 @@ pub(crate) fn on_register_commands(
 
 /// Run `/integrateddynamics info <x> <y> <z>` (the harness readout: parts,
 /// aspects, channel value and status), `/integrateddynamics part <x> <y> <z>
-/// <face> <none|reader|writer|world_reader>` or `/integrateddynamics aspect <x>
+/// <face> <none|reader|writer|world_reader|inventory_reader>` or `/integrateddynamics aspect <x>
 /// <y> <z> <face> <aspect>` (the harness paths for a part and for the World
 /// Reader's aspect, since `ctl interact` reaches only a visible face and the
 /// part screen is a gap), or `/integrateddynamics probe <x> <y> <z>` (the
@@ -764,6 +820,13 @@ pub(crate) fn on_run_mod_command(
                     &format!("Logic Cable at {x},{y},{z}: aspects {aspects}"),
                 );
             }
+            let inventories = inventories_line(&mut *host, level, pos, parts);
+            if !inventories.is_empty() {
+                reply(
+                    host,
+                    &format!("Logic Cable at {x},{y},{z}: inventories {inventories}"),
+                );
+            }
         }
         "part" => {
             let Some(face) = word(invocation, "face")
@@ -778,7 +841,7 @@ pub(crate) fn on_run_mod_command(
             let Some(part) = word(invocation, "part").and_then(Part::from_name) else {
                 reply(
                     host,
-                    "Integrated Dynamics: unknown part (none|reader|writer|world_reader)",
+                    "Integrated Dynamics: unknown part (none|reader|writer|world_reader|inventory_reader)",
                 );
                 return Flow::Cancel;
             };
@@ -838,6 +901,52 @@ pub(crate) fn on_run_mod_command(
                 );
                 return Flow::Cancel;
             };
+            // An Inventory Reader's aspect names are its own (`count`); selecting
+            // one goes through the same operator-only harness path as the World
+            // Reader's, and an unknown name is refused by name.
+            let face_parts = parts_at(host, level, pos);
+            if face_parts.is_some_and(|parts| parts.get(face) == Some(Part::InventoryReader)) {
+                let Some(aspect) = word(invocation, "aspect").and_then(InventoryAspect::from_name)
+                else {
+                    let names: Vec<&str> = InventoryAspect::ALL
+                        .iter()
+                        .map(|aspect| aspect.name())
+                        .collect();
+                    reply(
+                        host,
+                        &format!("Integrated Dynamics: unknown aspect ({})", names.join("|")),
+                    );
+                    return Flow::Cancel;
+                };
+                if event.source.permission().level() < 2 {
+                    reply(
+                        host,
+                        "Integrated Dynamics: /integrateddynamics aspect needs operator permission.",
+                    );
+                    return Flow::Cancel;
+                }
+                if dimension != host.dimension() {
+                    reply(
+                        host,
+                        "Integrated Dynamics: run this command in the cable's dimension.",
+                    );
+                    return Flow::Cancel;
+                }
+                let [x, y, z] = pos;
+                if set_aspect(host, level, pos, face, aspect.name()) {
+                    reply(
+                        host,
+                        &format!(
+                            "Inventory Reader at {x},{y},{z} ({}): aspect {}",
+                            FACE_NAMES[face],
+                            aspect.name()
+                        ),
+                    );
+                } else {
+                    reply(host, "Integrated Dynamics: the aspect could not be set.");
+                }
+                return Flow::Cancel;
+            }
             let names: Vec<&str> = WorldAspect::ALL
                 .iter()
                 .map(|aspect| aspect.name())
@@ -1002,16 +1111,47 @@ fn parts_line(parts: PartSlots) -> String {
         .join(",")
 }
 
-/// The World Readers' aspects on a cable as `north=light,east=isday`; empty when
-/// the cable has none (the readout then says nothing about aspects).
+/// The readers' aspects on a cable as `north=light,west=count`; empty when
+/// the cable has no reader with an aspect (the readout then says nothing).
 fn aspects_line(host: &dyn Host, level: LevelRef, pos: Pos, parts: PartSlots) -> String {
+    let world = parts.world_reader_faces().map(|face| {
+        format!(
+            "{}={}",
+            FACE_NAMES[face],
+            world_aspect(host, level, pos, face).name()
+        )
+    });
+    let inventory = parts.inventory_reader_faces().map(|face| {
+        format!(
+            "{}={}",
+            FACE_NAMES[face],
+            inventory_aspect(host, level, pos, face).name()
+        )
+    });
+    world.chain(inventory).collect::<Vec<_>>().join(",")
+}
+
+/// The Inventory Readers' exact readings on a cable as `west=count:25` (the
+/// aspect name and its exact, unclamped value — the channel value above is
+/// the same reading clamped to 0..15); empty when the cable has none.
+fn inventories_line(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    parts: PartSlots,
+) -> String {
     parts
-        .world_reader_faces()
+        .inventory_reader_faces()
         .map(|face| {
+            let target = neighbours(pos)[face];
+            let side = Direction::ALL[face].opposite();
+            let aspect = inventory_aspect(&*host, level, pos, face);
+            let counts = inventory_counts(&mut *host, level, target, side);
             format!(
-                "{}={}",
+                "{}={}:{}",
                 FACE_NAMES[face],
-                world_aspect(host, level, pos, face).name()
+                aspect.name(),
+                inventory_reading(aspect, &counts)
             )
         })
         .collect::<Vec<_>>()

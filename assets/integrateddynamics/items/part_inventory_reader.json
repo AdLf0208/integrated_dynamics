@@ -1,0 +1,6 @@
+{
+  "model": {
+    "model": "integrateddynamics:item/part_inventory_reader",
+    "type": "minecraft:model"
+  }
+}

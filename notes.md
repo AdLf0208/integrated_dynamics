@@ -10,14 +10,15 @@ Provenance, the jar inventory and the upstream behaviour:
 [`FINDINGS.md`](FINDINGS.md). The jar is kept at
 `ports/_shared/carry-work/integrateddynamics/`.
 
-**Package version 0.2.4** — slice 4 (the `long` typed value) on the **recut pin
+**Package version 0.2.5** — slice 5 (the Inventory Reader's count aspect) on the **recut pin
 `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** + horizon-mixins
-`e59da9094f0c2fdda6c627fe9eff22dec6a906f0` (the 2026-12-09 campaign pin; slice 3's 0.2.3 added
-the Variable Store minimum at the same pin, slice 2's 0.2.2 was built at the retired `0a875da`,
-0.2.0/0.2.1 at `0b14f8a`). `src/runtime.rs` grew by slices 3–4's typed-value rules; a new slice
-is the recorded reason to extend it
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0` (the 2026-12-09 campaign pin; slice 4's 0.2.4 added
+the `long` typed value, slice 3's 0.2.3 the Variable Store minimum at the same pin, slice 2's
+0.2.2 was built at the retired `0a875da`, 0.2.0/0.2.1 at `0b14f8a`). `src/runtime.rs` grew by
+slices 3–5's rules; a new slice is the recorded reason to extend it
 ([slice 3](#slice-3--recut-to-11cd443-the-variable-store-minimum),
-[slice 4](#slice-4-the-long-typed-value)).
+[slice 4](#slice-4-the-long-typed-value),
+[slice 5](#slice-5-the-inventory-reader-count)).
 
 **Class + tier:** `content` / **`deep`** (ledger row; provenance
 `ports/_shared/source-map/atm10-sources.csv`). Approach per Horizon's
@@ -120,9 +121,11 @@ of it; what it would have provided and how the slice avoids it:
    other typed value (string, list, double, NBT, operators) stand as
    `blocked(typed-value: <part>)`, with string/list under
    `blocked(typed-value: value-types)`;
-2. the remaining parts (inventory/fluid/energy/entity/machine/audio/
-   network/effect/panel/connector) and the **facade**/fake-cable placement —
-   the World Reader shipped in slice 2, the other reader/writer families stand;
+2. the remaining parts (fluid/energy/entity/machine/audio/
+   network/effect/panel/connector, the inventory writer) and the
+   **facade**/fake-cable placement — the World Reader shipped in slice 2 and
+   the Inventory Reader's count aspect in slice 5, the other reader/writer
+   families stand;
 3. the **screens** (part settings, writer aspect card slot, display panel);
 4. **energy consumption** of parts and the network's power (upstream's
    `getConsumptionRate`);
@@ -369,17 +372,97 @@ attempted.
    `ports/_shared/evidence/integrateddynamics-longvalue/`). **Green**:
    `TypedValue::Long` + parse/exact/redstone rules, 30 tests pass forwarded.
 
+## Slice 5: the Inventory Reader (count aspect)
+
+**Chosen from** gap 2's remaining reader/writer families, gate-first at pin
+`11cd443` (logged in
+`ports/_shared/evidence/integrateddynamics-inventoryreader/gate.log`). Upstream
+at tag `1.21.1-1.38.2` (commit `807508c12286c26dd7d97b059bdb450f18af6ca8`):
+`PartTypeInventoryReader.java:19-30` registers ten aspects; the integer ones
+in `Aspects.Read.Inventory` are `count` (`Aspects.java:439-451`, the summed
+stack counts), `slots` (:452-455) and `slotsfilled` (:456-468); the booleans
+`full`/`empty`/`nonempty`/`applicable` (:398-437) would also fit the channel
+as 15/0; `fillratio` (double, :470-482), `itemstacks` (list, :484-486) and the
+item-stack slot (object, :488-489) need typed values and stay
+`blocked(typed-value: value-types)`. The read source is the target block's
+`Capabilities.ItemHandler.BLOCK` on the part's side
+(`AspectReadBuilders.java:274-277`); the pin answers the same slots through
+its `ITEMS` capability handler (`level.capability(host, &ITEMS, target, side)`,
+the route `ports/actuallyadditions` uses for a neighbour inventory — the
+underlying `container_size`/`container_stack` are hidden backend methods, not
+reachable on `&dyn Host`). The clamp is the channel's standing rule: upstream
+passes the raw integer to the redstone writer (`AspectWriteBuilders.java:70`,
+:264-265) and vanilla signal reads clamp 0..15; the exact count stays the
+readout. String and list stay `blocked(typed-value: value-types)` and were not
+attempted.
+
+### What the slice does
+
+- **`integrateddynamics:part_inventory_reader`** item and part value
+  (`part_<face>=inventory_reader` on the cable, six multipart models carried
+  from the jar with `part/inventory_reader_back.png` / `front.png`).
+- **Aspect `count`** per Inventory Reader face, saved in the cable's block
+  entity as `aspect_<face>` (the part screen is still gap 3, so a placed part
+  starts at `count`; `/integrateddynamics aspect <pos> <face> count` selects
+  it, operator-only like the World Reader's, and any other name is refused by
+  name). The reading is upstream's sum of every slot's stack count; an empty
+  slot or a target with no container contributes 0.
+- **Same channel rule as slices 1–2**: every reader on the connected network
+  contributes a reading and the channel is the strongest, clamped 0..15; every
+  Redstone Writer emits it. The exact count is reported unclamped by
+  `/integrateddynamics info` as an `inventories east=count:N` line (and the
+  aspect joins the `aspects` line), so a chest of 25 reads exact 25 at the
+  cable while the channel and a writer's probe read 15.
+
+### Deliberate deviations
+
+| Upstream | Here | Why |
+|---|---|---|
+| The aspect is picked in the part screen with a variable card | saved `aspect_<face>` name set by the operator command; a placed part defaults to `count` | the part screen is gap 3; a default keeps the item usable without it |
+| The reader's value is the bound aspect's typed value on the network's variable system | the count aspect's exact total is the `info` readout, and its 0..15 clamp joins the one strongest-reading channel | one integer channel per network (slice 1); per-part typed channels are gap 8 |
+| Ten aspects (booleans, three integers, double, list, object) | `count` only | the brief's minimum; `slots`/`slotsfilled` and the booleans fit the channel but are not ported this slice, and the typed aspects stand blocked |
+| Inventory Reader aspects are active only with a card | active while the channel is > 0, like slices 1–2's parts | no card layer in this slice |
+
+### Coverage (slice 5)
+
+| family in the jar | state | where |
+|---|---|---|
+| `part_inventory_reader` item + part placement | **tested** | e2e U2 (right-click places it, `info` reports `west=inventory_reader`); the control leg refuses the id |
+| aspect `count`, exact below the clamp | **tested** | e2e U (7 stone in a chest: `inventories east=count:7`, cable value 7, probe 7, lamp lit) |
+| aspect `count`, exact above the clamp | **tested** | e2e U (20 stone + 5 dirt: exact `count:25`, cable value 15, probe 15, lamp lit) |
+| empty/absent container differential | **tested** | e2e U (empty chest and a cleared chest: exact `count:0`, channel 0, lamp dark) |
+| `/integrateddynamics aspect` on an inventory face | **tested** | e2e U (`aspect count` accepted and reported; `slots` refused by name) |
+| `/integrateddynamics info` aspects + inventories lines | **tested** | e2e U (`aspects east=count`, parsed exact counts) |
+| aspects `slots`, `slotsfilled`, `full`, `empty`, `nonempty`, `applicable` | **not ported** | they fit the channel (integers exact, booleans 15/0) but this slice carries the count minimum; `slots` is refused by name in e2e U |
+| aspect `fillratio` (double), `itemstacks` (list), item-stack slot | **blocked(typed-value: value-types)** | unchanged; string/list stand |
+| the Inventory Reader part recipe | **not carried** | it needs `variable_transformer_input` (gap 1), like the other part recipes |
+
+### Red → green (slice 5, TDD)
+
+1. **Red** `runtime::tests::an_inventory_reader_is_a_known_part` (and its three
+   siblings) on the 0.2.5 manifest: `error[E0599]: no variant … InventoryReader`
+   ×3, `error[E0433]: cannot find type InventoryAspect` ×14,
+   `error[E0425]: cannot find function inventory_reading` (28 errors, exit 101,
+   forwarded — `sdk-test-red-forwarded.log`). **Green**: `Part::InventoryReader`,
+   `InventoryAspect::Count`, `inventory_count` / `inventory_reading` /
+   `inventory_redstone_level`, 34 tests pass forwarded. One glue correction on
+   the way: the container read first named the hidden backend methods
+   (`E0599` on `&dyn Host`), then the capability route hit `E0502` on the held
+   immutable borrow in the recompute — fixed with per-call `&*host` reborrows;
+   both are recorded in the gate log's correction note.
+
 ## Next slice
 
-From gap 2: the **remaining reader/writer part families** (inventory, fluid,
-energy) on the same right-click + operator-command harness shape — the first
-of them whose reading fits the one-integer channel exact (an inventory
-count, clamped like every other reading). String and list stay
+From gap 2: the **remaining reader/writer part families** (fluid, energy, the
+inventory writer) on the same right-click + operator-command harness shape —
+the next whose reading fits the one-integer channel exact (a fluid tank's
+amount or an energy store's amount, clamped like every other reading, with
+the exact amount in an `info` readout). String and list stay
 `blocked(typed-value: value-types)`: no carried family yet needs their exact
 read-back beyond the channel, and the World Reader's string/list aspects
-(`name`/`players`) have no channel shape. In-game assertion: place the part,
-give its target a known contents-level, and read the exact parsed `info`
-value plus the writer's probe level (not just a lamp), with an empty-target
+(`name`/`players`) have no channel shape. In-game assertion: place the part
+facing a tank/store at a known level, and read the exact parsed `info` value
+plus the writer's probe level (not just a lamp), with an empty-target
 differential at 0 and a `SELFTEST` inversion that fails.
 
 ## Pin migration to `0a875da` (2026-11-21)
@@ -707,7 +790,7 @@ The engine refuses one part type attached to a block id twice ("… is attached 
 block-entity Part, so it crashed at load; the block-entity half is now `CableEntity` (registered as
 `"cable_entity"`). Fixed in 0.2.1 and proven by the in-game leg above.
 
-Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
 
 ## Verification
 
@@ -731,6 +814,13 @@ Logs: `ports/_shared/evidence/integrateddynamics/`.
 | **0.2.4 package check** | `cargo horizon-mod check integrateddynamics.hmod` | exit 0, forwarded — `integrateddynamics-longvalue/sdk-check-forwarded.log` |
 | **0.2.4 fits, the pin** | `cargo horizon-mod fits … --build 11cd443` | `11cd443  made for` — forwarded fits failed exit 2 (`no SDK release`), scoped-local for that exact step — `integrateddynamics-longvalue/sdk-fits-forwarded.log`, `sdk-fits-local.log` |
 | **0.2.4 fits, a different build** | `cargo horizon-mod fits … --build 0a875da` | **unavailable at this pin**: `error: no SDK release for a build starting 0a875da` (exit 2, scoped-local) — `integrateddynamics-longvalue/sdk-fits-different-build.log`; the pin-leg above is the fits proof |
+| **0.2.5 tests (inventory reader)** | `cargo test` at `11cd443` | **34 passed**, 0 failed (26 runtime + 8 support), forwarded with `BUILD_LOCAL` unset — `integrateddynamics-inventoryreader/sdk-test-forwarded.log` (red: forwarded `sdk-test-red-forwarded.log`, E0599/E0433/E0425 exit 101) |
+| **0.2.5 lints** | `cargo clippy --all-targets -- -D warnings` | exit 0, **0 warnings**, forwarded — `integrateddynamics-inventoryreader/sdk-clippy-forwarded.log` |
+| **0.2.5 formatting** | `cargo fmt --check` | clean, forwarded (forwarded check first failed exit 1 with diffs; scoped-local `cargo fmt` for that exact step — the fmt-diffs precedent — then forwarded check clean) — `integrateddynamics-inventoryreader/sdk-fmt-forwarded.log`, `sdk-fmt-local.log` |
+| **0.2.5 reproducibility** | `rm -f Cargo.lock` before each build, `cmp` both | **byte-identical** (`2de8a608…28888`, 61,544 B) — `integrateddynamics-inventoryreader/build1-forwarded.log`, `build2-forwarded.log` (both forwarded) |
+| **0.2.5 package check** | `cargo horizon-mod check integrateddynamics.hmod` | exit 0, forwarded: `integrateddynamics 0.2.5`, 61544 bytes, SHA-256 above — `integrateddynamics-inventoryreader/sdk-check-forwarded.log` |
+| **0.2.5 fits** | `cargo horizon-mod fits … --build nightly` | exit 0, `f1bb66f  fits`, forwarded — `integrateddynamics-inventoryreader/sdk-fits-forwarded.log` |
+| **0.2.5 launcher build** | `launcher-game.sh build integrateddynamics` | forwarded failed exit 127 (relative path) then exit 10 (remote ALSA/udev dev files missing) — the launcher127-10 precedent; scoped-local for that step: `native build nightly-2026-12-06-11cd443 on 11cd443: integrateddynamics 0.2.5` (`native-11cd443-a8fa0dd55466`) — `integrateddynamics-inventoryreader/launcher-build-forwarded.log`, `launcher-build-forwarded2.log`, `launcher-build-local.log` |
 | **0.2.2 tests** | `cargo test` at `0a875da` | **24 passed**, 0 failed (16 runtime + 8 support) — `sdk-test.log` |
 | **0.2.2 lints** | `cargo clippy --all-targets -- -D warnings` | exit 0, **0 warnings** — `sdk-clippy.log` |
 | **0.2.2 formatting** | `cargo fmt --check` | clean — `sdk-fmt.log` |
@@ -800,6 +890,14 @@ Variable Card item, their models/textures and the store loot table), no
 the updated README), no `Cargo.lock` inside, built twice byte-identical
 forwarded at `11cd443`.
 
+**0.2.5 deliverable:** `ports/integrateddynamics/integrateddynamics.hmod`,
+**61,544 B**, SHA-256
+`2de8a6082aea2776ac5b5572a5ec52b1a4b72fd6e52d0ba91584315818f66288`,
+**65 entries** (the 0.2.4 trees plus the Inventory Reader item, its block and
+item models, its two carried textures and the `inventory_reader` cable part
+value), no `Cargo.lock` inside, built twice byte-identical forwarded at
+`11cd443`.
+
 ### The in-game ladder
 
 `ports/tools/launcher-game.sh build integrateddynamics` (Nightly `0a875da`,
@@ -837,6 +935,18 @@ Fresh legs on the 0.2.4 bytes (`11cd443` launcher game, logs in
 | `check-e2e-logs.py integrateddynamics --strict` | — | `logs=14 ok=14`, exit 0 (the two pre-reconcile one-line logs carry their recorded `EXIT:1` again; the canonical `integrateddynamics-e2e/` logs are untouched and also strict-green, 5 ok) |
 | `check-slice.py integrateddynamics --strict` | — | `ok`, exit 0 |
 
+Fresh legs on the 0.2.5 bytes (`11cd443` launcher game, logs in
+`integrateddynamics-inventoryreader/`, copies as `e2e-inventoryreader-*.log`
+in `repin-11cd443/`; canonical `integrateddynamics-e2e/` logs hash-checked
+unchanged before and after every forwarded step):
+
+| Leg | Log | Result |
+|---|---|---|
+| package leg | `e2e-inventoryreader-default.log` | **PASS** + `EXIT:0`: A–G (redstone), Q–S (typed store), T (long), U (inventory: empty `count:0` differential, 7 items exact with cable/probe 7, 25 items exact `count:25` with channel/probe clamped 15, cleared `count:0`, aspect `count` accepted, `slots` refused; U2 right-click placement), H–P (World Reader six aspects) — same run |
+| selftest: `SELFTEST=I` (phase U demands 8; the chest holds 7) | `e2e-inventoryreader-selftest.log` | **FAIL** `U (7 items channel): the cable's value is 7, expected 8` + `EXIT:1` |
+| control: the same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-inventoryreader-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
+| forwarded e2e attempts (scoped-local followed, launcher env) | `integrateddynamics-inventoryreader/e2e-forwarded.log`, `e2e-forwarded2.log` | exit 127 (relative path from the remote port cwd), then `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
+
 Harness facts this leg taught (kept for the next slice):
 
 - `ctl messages` lists chat **newest first**; `grep -m1`/`head -1` is the reply
@@ -849,6 +959,10 @@ Harness facts this leg taught (kept for the next slice):
   after rain and 140 after clear/thunder.
 - The Overworld chamber is roofed so the light aspect has a clean 15→0
   differential; `difficulty peaceful` keeps the dark chamber empty at midnight.
+- A chest's contents are set in the harness with
+  `item replace block X Y Z container.N with <item> <count>` (and cleared with
+  `with minecraft:air`); the Inventory Reader then reads the same totals
+  through its `ITEMS` capability, slot by slot.
 
 ## Known gaps
 
@@ -887,7 +1001,18 @@ renderer, per-face channels). Recorded for this migration and slice 2:
 
 ## Changelog for the resubmission
 
-> Version 0.2.4 adds slice 4, the `long` typed value: a Variable Store can now
+> Version 0.2.5 adds slice 5, the Inventory Reader: a new cable part that
+> counts the items in the container on its face (upstream's count aspect).
+> The exact total reads back in the info readout (inventories east=count:N,
+> unclamped) while an adjacent cable network carries it clamped to 15, so 7
+> items read 7 at the cable and a writer's probe, 25 items read exact 25
+> with the channel at 15, and an empty container reads 0. The part item
+> places by right-click like the other readers, its aspect is selected by
+> the operator aspect command (count only this slice; slots, the boolean
+> aspects and every typed aspect stand), and its recipe needs the uncarried
+> variable transformer like the other part recipes. Proven in game on the
+> 0.2.5 bytes in the same run as every earlier leg; SELFTEST=I inverts the
+> count expectation and fails. Version 0.2.4 adds slice 4, the `long` typed value: a Variable Store can now
 > hold one exact signed 64-bit long (for example 3000000000) besides its
 > integer or boolean, read back exact with digits intact while an adjacent
 > cable network carries its level clamped to 15; a negative long reads exact

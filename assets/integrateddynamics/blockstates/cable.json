@@ -25,6 +25,15 @@
     },
     {
       "apply": {
+        "model": "integrateddynamics:block/part_inventory_reader",
+        "x": 270
+      },
+      "when": {
+        "part_down": "inventory_reader"
+      }
+    },
+    {
+      "apply": {
         "model": "integrateddynamics:block/part_redstone_writer_inactive",
         "x": 270
       },
@@ -59,6 +68,15 @@
       },
       "when": {
         "part_up": "world_reader"
+      }
+    },
+    {
+      "apply": {
+        "model": "integrateddynamics:block/part_inventory_reader",
+        "x": 90
+      },
+      "when": {
+        "part_up": "inventory_reader"
       }
     },
     {
@@ -101,6 +119,15 @@
     },
     {
       "apply": {
+        "model": "integrateddynamics:block/part_inventory_reader",
+        "y": 180
+      },
+      "when": {
+        "part_north": "inventory_reader"
+      }
+    },
+    {
+      "apply": {
         "model": "integrateddynamics:block/part_redstone_writer_inactive",
         "y": 180
       },
@@ -133,6 +160,14 @@
       },
       "when": {
         "part_south": "world_reader"
+      }
+    },
+    {
+      "apply": {
+        "model": "integrateddynamics:block/part_inventory_reader"
+      },
+      "when": {
+        "part_south": "inventory_reader"
       }
     },
     {
@@ -173,6 +208,15 @@
     },
     {
       "apply": {
+        "model": "integrateddynamics:block/part_inventory_reader",
+        "y": 90
+      },
+      "when": {
+        "part_west": "inventory_reader"
+      }
+    },
+    {
+      "apply": {
         "model": "integrateddynamics:block/part_redstone_writer_inactive",
         "y": 90
       },
@@ -207,6 +251,15 @@
       },
       "when": {
         "part_east": "world_reader"
+      }
+    },
+    {
+      "apply": {
+        "model": "integrateddynamics:block/part_inventory_reader",
+        "y": 270
+      },
+      "when": {
+        "part_east": "inventory_reader"
       }
     },
     {

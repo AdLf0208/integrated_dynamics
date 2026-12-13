@@ -1,4 +1,4 @@
-# Integrated Dynamics → Horizon (slices 1–4)
+# Integrated Dynamics → Horizon (slices 1–5)
 
 A Horizon port of **Integrated Dynamics 1.38.2** (`CyclopsMC/IntegratedDynamics`,
 **MIT**), Minecraft 1.21.1 NeoForge, from the exact ATM10 pack jar.
@@ -24,6 +24,12 @@ the network channel while the stored value itself stays exact.
 example `long:3000000000`) read back exact in the store while the channel
 clamps to 15, and values outside the 64-bit range are refused.
 
+**Slice 5 adds the Inventory Reader:** an Inventory Reader part counts the
+items in the container on its face (upstream's `count` aspect) — the exact
+total reads back in `/integrateddynamics info` (`inventories east=count:N`)
+while the cable channel and every writer emit it clamped to 0..15, and an
+empty or absent container reads 0.
+
 What is not here: the logic programmer, materializer, proxy, delay, every other
 typed value (string, list, double, NBT, operators), the other part families,
 the machines, the menril resource chain beyond the crystallized chunk the
@@ -36,7 +42,7 @@ One flat `.hmod` (Horizon mod API 0.2), content and code together:
 
 ```text
 integrateddynamics.hmod
-  horizon-mod.toml   the manifest and the only identity (0.2.4)
+  horizon-mod.toml   the manifest and the only identity (0.2.5)
   Cargo.toml         horizon-mod-api from .horizon/sdk/ (fetched, never shipped)
   src/lib.rs         the one #[mod_api::horizon_mod] impl Hooks + the cable's Parts
   src/runtime.rs     the pure cable and World Reader rules

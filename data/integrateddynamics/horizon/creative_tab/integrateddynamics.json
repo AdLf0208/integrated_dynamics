@@ -5,6 +5,7 @@
     "integrateddynamics:part_redstone_reader",
     "integrateddynamics:part_redstone_writer",
     "integrateddynamics:part_world_reader",
+    "integrateddynamics:part_inventory_reader",
     "integrateddynamics:variablestore",
     "integrateddynamics:variable",
     "integrateddynamics:crystalized_menril_chunk"
