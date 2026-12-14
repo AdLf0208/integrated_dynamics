@@ -386,9 +386,11 @@ pub fn fluid_redstone_level(amount: u64) -> u8 {
 /// Machine Reader part (`PartTypeMachineReader`): `amount` and `capacity`
 /// integers, a `fillratio` double, and eight booleans (`isenergy`, `isreceiver`,
 /// `isprovider`, `canextract`, `caninsert`, `isfull`, `isempty`, `isnonempty`).
-/// This port carries `amount` (slice 7) and `capacity` (slice 9) - the target
-/// storage's stored energy and its maximum, 0 when no storage answers on the
-/// part's side. `fillratio` stays refused by name; the booleans are not ported.
+/// This port carries `amount` (slice 7), `capacity` (slice 9) and the three
+/// amount/capacity booleans `isfull`/`isempty`/`isnonempty` (slice 10) - the
+/// target storage's stored energy and its maximum, 0 when no storage answers
+/// on the part's side. `fillratio` and the can-receive/can-extract/applicability
+/// booleans stay refused by name (the pin handler has no such query).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MachineAspect {
     /// `read.integer.fe.amount`: the stored energy of the storage on the
@@ -397,11 +399,23 @@ pub enum MachineAspect {
     /// `read.integer.fe.capacity`: the storage's maximum energy on the part's
     /// face (0 for an absent storage), independent of the stored amount.
     Capacity,
+    /// `read.boolean.fe.isfull`: the storage is at its maximum (15/0).
+    IsFull,
+    /// `read.boolean.fe.isempty`: the storage holds nothing (15/0).
+    IsEmpty,
+    /// `read.boolean.fe.isnonempty`: the storage holds something (15/0).
+    IsNonEmpty,
 }
 
 impl MachineAspect {
     /// Every aspect this slice carries, in the order `info` lists them.
-    pub const ALL: [MachineAspect; 2] = [MachineAspect::Amount, MachineAspect::Capacity];
+    pub const ALL: [MachineAspect; 5] = [
+        MachineAspect::Amount,
+        MachineAspect::Capacity,
+        MachineAspect::IsFull,
+        MachineAspect::IsEmpty,
+        MachineAspect::IsNonEmpty,
+    ];
 
     /// The aspect a saved aspect name selects; `None` for a name this slice does
     /// not carry (including `none`, a face that never had one chosen).
@@ -409,6 +423,9 @@ impl MachineAspect {
         match name {
             "amount" => Some(MachineAspect::Amount),
             "capacity" => Some(MachineAspect::Capacity),
+            "isfull" => Some(MachineAspect::IsFull),
+            "isempty" => Some(MachineAspect::IsEmpty),
+            "isnonempty" => Some(MachineAspect::IsNonEmpty),
             _ => None,
         }
     }
@@ -418,17 +435,29 @@ impl MachineAspect {
         match self {
             MachineAspect::Amount => "amount",
             MachineAspect::Capacity => "capacity",
+            MachineAspect::IsFull => "isfull",
+            MachineAspect::IsEmpty => "isempty",
+            MachineAspect::IsNonEmpty => "isnonempty",
         }
     }
 }
 
 /// The exact reading a Machine Reader aspect takes from the storage on its
 /// face: upstream's stored energy (`IEnergyStorage.getEnergyStored()`) for
-/// `amount`, its maximum (`getMaxEnergyStored()`) for `capacity`.
+/// `amount`, its maximum (`getMaxEnergyStored()`) for `capacity`, and for the
+/// booleans upstream's 15/0 redstone form of `isfull` (stored == maximum),
+/// `isempty` (stored == 0) and `isnonempty` (stored != 0). The booleans carry
+/// a `capacity > 0` guard so an absent storage's (0, 0) answer reads false on
+/// all three, as upstream's null storage does; every buffer this package
+/// declares has capacity > 0, so present-buffer readings match upstream
+/// exactly (see the gate log for the present 0-capacity edge).
 pub fn machine_reading(aspect: MachineAspect, stored: u32, capacity: u32) -> u64 {
     match aspect {
         MachineAspect::Amount => u64::from(stored),
         MachineAspect::Capacity => u64::from(capacity),
+        MachineAspect::IsFull => u64::from(u8::from(capacity > 0 && stored == capacity) * 15),
+        MachineAspect::IsEmpty => u64::from(u8::from(capacity > 0 && stored == 0) * 15),
+        MachineAspect::IsNonEmpty => u64::from(u8::from(stored != 0) * 15),
     }
 }
 
@@ -1219,10 +1248,18 @@ mod tests {
     fn the_machine_amount_aspect_round_trips_its_name() {
         // Slice 7 carries upstream's INTEGER_ENERGYSTORED (`Aspects.Read.Machine`,
         // property `amount`); slice 9 adds INTEGER_ENERGYCAPACITY (property
-        // `capacity`, Aspects.java:643-647); the fillratio aspect does not parse here.
+        // `capacity`, Aspects.java:643-647); slice 10 adds the energy booleans
+        // `isfull`/`isempty`/`isnonempty` (Aspects.java:626-637). The fillratio,
+        // caninsert/canextract and applicability booleans do not parse here.
         assert_eq!(
             MachineAspect::ALL,
-            [MachineAspect::Amount, MachineAspect::Capacity]
+            [
+                MachineAspect::Amount,
+                MachineAspect::Capacity,
+                MachineAspect::IsFull,
+                MachineAspect::IsEmpty,
+                MachineAspect::IsNonEmpty,
+            ]
         );
         assert_eq!(
             MachineAspect::from_name("amount"),
@@ -1234,8 +1271,83 @@ mod tests {
             Some(MachineAspect::Capacity)
         );
         assert_eq!(MachineAspect::Capacity.name(), "capacity");
+        assert_eq!(
+            MachineAspect::from_name("isfull"),
+            Some(MachineAspect::IsFull)
+        );
+        assert_eq!(MachineAspect::IsFull.name(), "isfull");
+        assert_eq!(
+            MachineAspect::from_name("isempty"),
+            Some(MachineAspect::IsEmpty)
+        );
+        assert_eq!(MachineAspect::IsEmpty.name(), "isempty");
+        assert_eq!(
+            MachineAspect::from_name("isnonempty"),
+            Some(MachineAspect::IsNonEmpty)
+        );
+        assert_eq!(MachineAspect::IsNonEmpty.name(), "isnonempty");
         assert_eq!(MachineAspect::from_name("fillratio"), None);
+        assert_eq!(MachineAspect::from_name("caninsert"), None);
+        assert_eq!(MachineAspect::from_name("canextract"), None);
+        assert_eq!(MachineAspect::from_name("applicable"), None);
         assert_eq!(MachineAspect::from_name("none"), None);
+    }
+
+    #[test]
+    fn the_energy_booleans_read_15_or_0_from_amount_and_capacity() {
+        // Upstream (Aspects.java:626-637): isfull = stored == max, isempty =
+        // stored == 0, isnonempty = stored != 0, each requiring a storage; a
+        // boolean reads 15/0 on the channel (the World Reader rule, slice 2).
+        // Empty battery (0 of 1,000,000): isempty only.
+        assert_eq!(machine_reading(MachineAspect::IsEmpty, 0, 1_000_000), 15);
+        assert_eq!(machine_reading(MachineAspect::IsFull, 0, 1_000_000), 0);
+        assert_eq!(machine_reading(MachineAspect::IsNonEmpty, 0, 1_000_000), 0);
+        // Full battery (1,000,000 of 1,000,000): isfull and isnonempty.
+        assert_eq!(
+            machine_reading(MachineAspect::IsFull, 1_000_000, 1_000_000),
+            15
+        );
+        assert_eq!(
+            machine_reading(MachineAspect::IsEmpty, 1_000_000, 1_000_000),
+            0
+        );
+        assert_eq!(
+            machine_reading(MachineAspect::IsNonEmpty, 1_000_000, 1_000_000),
+            15
+        );
+        // Partial charge: isnonempty only.
+        assert_eq!(
+            machine_reading(MachineAspect::IsNonEmpty, 500_000, 1_000_000),
+            15
+        );
+        assert_eq!(
+            machine_reading(MachineAspect::IsFull, 500_000, 1_000_000),
+            0
+        );
+        assert_eq!(
+            machine_reading(MachineAspect::IsEmpty, 500_000, 1_000_000),
+            0
+        );
+        // Absent storage answers (0, 0) here: all three false, as upstream's
+        // null storage reads. (A present 0-capacity buffer would read isfull
+        // and isempty true upstream; no buffer this package declares has
+        // capacity 0 - recorded deviation.)
+        assert_eq!(machine_reading(MachineAspect::IsFull, 0, 0), 0);
+        assert_eq!(machine_reading(MachineAspect::IsEmpty, 0, 0), 0);
+        assert_eq!(machine_reading(MachineAspect::IsNonEmpty, 0, 0), 0);
+        // The channel keeps the boolean's 15/0.
+        assert_eq!(
+            machine_redstone_level(machine_reading(MachineAspect::IsFull, 1_000_000, 1_000_000)),
+            15
+        );
+        assert_eq!(
+            machine_redstone_level(machine_reading(MachineAspect::IsEmpty, 0, 1_000_000)),
+            15
+        );
+        assert_eq!(
+            machine_redstone_level(machine_reading(MachineAspect::IsNonEmpty, 0, 1_000_000)),
+            0
+        );
     }
 
     #[test]

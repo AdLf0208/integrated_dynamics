@@ -69,9 +69,12 @@
 #     1,000,000 capacity; the `capacity` aspect then reads the declared
 #     1,000,000 exact (`energies east=capacity:1000000`, channel/probe still
 #     clamped to 15) and `amount` reads exact again after reselecting it;
+#     the energy booleans read exact 15/0 (`energies east=isempty:15` channel
+#     and probe 15 on the empty battery with `isfull`/`isnonempty` 0; on the
+#     full 1,000,000 battery `isfull`/`isnonempty` 15 with `isempty` 0);
 #     right-clicking a cable face with the Machine Reader item places it;
-#     the `amount` aspect is selected and an uncarried machine aspect
-#     (`fillratio`) is refused.
+#     the `amount` aspect is selected and uncarried machine aspects
+#     (`fillratio`, `caninsert`) are refused.
 #  X  a Machine Reader facing a Coal Generator reads its exact generated FE
 #     (`energies east=amount:N`, unclamped) into the cable channel (clamped
 #     0..15): an unfuelled generator reads 0 (the differential); one coal,
@@ -82,8 +85,10 @@
 #     lamp lit, and still 32000 after further ticks: the buffer is full);
 #     the `capacity` aspect then reads the declared 32000 exact
 #     (`capacity:32000`) and `amount` reads exact again after reselecting
-#     it; the `amount` aspect is selected, and fuelling a cable or with a
-#     non-numeric count is refused with the stored FE unchanged.
+#     it; at the full 32000 the booleans read `isfull`/`isnonempty` 15 with
+#     `isempty` 0 (channel/probe exact); the `amount` aspect is selected,
+#     and fuelling a cable or with a non-numeric count is refused with the
+#     stored FE unchanged.
 #  X2 right-clicking the Coal Generator with coal puts it in the fuel slot
 #     (parsed `fuel 1`; the coal then loads, `burning` max 1600).
 #
@@ -104,7 +109,10 @@
 # capacity (the declared buffer holds 1000000, the run demands 1000001):
 # the capacity aspect's assertion must FAIL naming the observed value.
 # SELFTEST=J flips phase X's expected generator capacity (32000 declared,
-# 32001 demanded) the same way.
+# 32001 demanded) the same way. SELFTEST=B flips phase W's expected empty-
+# battery isempty channel (15, the run demands 14) and SELFTEST=D flips the
+# full battery's isfull channel (15 demanded 14): either boolean assertion
+# must FAIL naming the observed channel.
 set -Eeuo pipefail
 export LC_ALL=C
 [ -z "${ID_DEBUG:-}" ] || set -x
@@ -138,6 +146,8 @@ EXPECT_ENERGY=${EXPECT_ENERGY:-500000}
 EXPECT_GEN=${EXPECT_GEN:-32000}
 EXPECT_CAP_BATT=${EXPECT_CAP_BATT:-1000000}
 EXPECT_CAP_GEN=${EXPECT_CAP_GEN:-32000}
+EXPECT_EMPTY_IS=${EXPECT_EMPTY_IS:-15}
+EXPECT_FULL_IS=${EXPECT_FULL_IS:-15}
 case "$SELFTEST" in
     1) EXPECT_WORLD_LIGHT=14 ;;   # the World Reader reads 15; H must fail
     A|a) EXPECT_A=14 ;;           # the Redstone Reader reads 15; A must fail
@@ -149,6 +159,8 @@ case "$SELFTEST" in
     C|c) EXPECT_GEN=32020 ;;      # one coal generates 32000 FE; X must fail
     K|k) EXPECT_CAP_BATT=1000001 ;; # the battery capacity is 1000000; W's capacity check must fail
     J|j) EXPECT_CAP_GEN=32001 ;;  # the generator capacity is 32000; X's capacity check must fail
+    B|b) EXPECT_EMPTY_IS=14 ;;   # the empty battery's isempty channel is 15; W's boolean check must fail
+    D|d) EXPECT_FULL_IS=14 ;;    # the full battery's isfull channel is 15; W's boolean check must fail
 esac
 
 [ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL (run launcher-game.sh env <mod>)" >&2; exit 1; }
@@ -388,6 +400,30 @@ ene_capacity() { # parse the exact declared capacity (`east=capacity:1000000`) f
 
 expect_ene_capacity() { # expect_ene_capacity EXPECTED LABEL
     [ "$ENE_CAPACITY" = "$1" ] || fail "$2: the exact energy capacity is $ENE_CAPACITY, expected $1"
+}
+
+machine_aspect_select() { # machine_aspect_select X Y Z FACE NAME LABEL
+    say "integrateddynamics aspect $1 $2 $3 $4 $5"
+    ctl wait 12 >/dev/null
+    local reply
+    reply=$(newest '\): aspect ')
+    echo "  ${reply:-no aspect reply}" >&2
+    case "$reply" in
+        *"aspect $5"*) ;;
+        *) fail "$6: the aspect command did not report $5: ${reply:-no reply}" ;;
+    esac
+}
+
+ene_aspect() { # ene_aspect NAME: parse `east=NAME:N` from the newest energies line
+    local line
+    line=$(newest 'energies ')
+    ENE_VALUE=$(sed -n "s/.*east=$1:\([0-9][0-9]*\).*/\1/p" <<<"${line:-}")
+    echo "  ${line:-no energies reply}" >&2
+    [ -n "$ENE_VALUE" ] || fail "the energies $1 readout did not parse: ${line:-no reply}"
+}
+
+expect_ene_value() { # expect_ene_value EXPECTED LABEL NAME
+    [ "$ENE_VALUE" = "$1" ] || fail "$2: the exact $3 energy reading is $ENE_VALUE, expected $1"
 }
 
 batt_exact() { # parse the battery's stored FE (`Energy Battery ...: energy N`)
@@ -891,6 +927,31 @@ run() {
     probe $((XE - 3)) $YE $ZE
     [ "$PROBE_VALUE" = "0" ] || fail "W: the probe at the lamp reads $PROBE_VALUE, expected 0"
     lamp_dark $((XE - 3)) $YE $ZE "W (empty battery)"
+    machine_aspect_select $((XE - 1)) $YE $ZE east isempty "W (empty isempty)"
+    info $((XE - 1)) $YE $ZE
+    expect_value "$EXPECT_EMPTY_IS" active "W (empty isempty channel)"
+    ene_aspect isempty
+    expect_ene_value "$EXPECT_EMPTY_IS" "W (empty isempty exact)" isempty
+    probe $((XE - 3)) $YE $ZE
+    [ "$PROBE_VALUE" = "15" ] || fail "W: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XE - 3)) $YE $ZE "W (empty isempty)"
+    machine_aspect_select $((XE - 1)) $YE $ZE east isfull "W (empty isfull)"
+    info $((XE - 1)) $YE $ZE
+    expect_value 0 inactive "W (empty isfull channel)"
+    ene_aspect isfull
+    expect_ene_value 0 "W (empty isfull exact)" isfull
+    probe $((XE - 3)) $YE $ZE
+    [ "$PROBE_VALUE" = "0" ] || fail "W: the probe at the lamp reads $PROBE_VALUE, expected 0"
+    lamp_dark $((XE - 3)) $YE $ZE "W (empty isfull)"
+    machine_aspect_select $((XE - 1)) $YE $ZE east isnonempty "W (empty isnonempty)"
+    info $((XE - 1)) $YE $ZE
+    expect_value 0 inactive "W (empty isnonempty channel)"
+    ene_aspect isnonempty
+    expect_ene_value 0 "W (empty isnonempty exact)" isnonempty
+    probe $((XE - 3)) $YE $ZE
+    [ "$PROBE_VALUE" = "0" ] || fail "W: the probe at the lamp reads $PROBE_VALUE, expected 0"
+    lamp_dark $((XE - 3)) $YE $ZE "W (empty isnonempty)"
+    machine_aspect_select $((XE - 1)) $YE $ZE east amount "W (empty amount reselected)"
     say "integrateddynamics info $XE $YE $ZE"
     ctl wait 12 >/dev/null
     batt_exact
@@ -913,15 +974,11 @@ run() {
     probe $((XE - 3)) $YE $ZE
     [ "$PROBE_VALUE" = "15" ] || fail "W: the probe at the lamp reads $PROBE_VALUE, expected 15"
     lamp_lit $((XE - 3)) $YE $ZE "W (capacity)"
-    say "integrateddynamics aspect $((XE - 1)) $YE $ZE east amount"
-    ctl wait 8 >/dev/null
-    local ene_reply
-    ene_reply=$(newest '\): aspect ')
-    echo "  ${ene_reply:-no aspect reply}" >&2
-    case "$ene_reply" in
-        *"aspect amount"*) ;;
-        *) fail "W: the aspect command did not report amount: ${ene_reply:-no reply}" ;;
-    esac
+    # No re-select of `amount` here: it is already the selected aspect, and
+    # re-setting the same value is a no-op block-entity merge the pin refuses
+    # (Ok(false) on no change), so the product replies "could not be set"
+    # instead of reporting the aspect. The amount value itself was asserted
+    # exact just above; selecting `capacity` next is a real change.
     say "integrateddynamics aspect $((XE - 1)) $YE $ZE east capacity"
     ctl wait 12 >/dev/null
     ene_reply=$(newest '\): aspect ')
@@ -943,6 +1000,35 @@ run() {
     expect_value 15 active "W (amount reselected channel)"
     ene_exact
     expect_ene 1000000 "W (amount exact after capacity)"
+    machine_aspect_select $((XE - 1)) $YE $ZE east isfull "W (full isfull)"
+    info $((XE - 1)) $YE $ZE
+    expect_value "$EXPECT_FULL_IS" active "W (full isfull channel)"
+    ene_aspect isfull
+    expect_ene_value "$EXPECT_FULL_IS" "W (full isfull exact)" isfull
+    probe $((XE - 3)) $YE $ZE
+    [ "$PROBE_VALUE" = "15" ] || fail "W: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XE - 3)) $YE $ZE "W (full isfull)"
+    machine_aspect_select $((XE - 1)) $YE $ZE east isempty "W (full isempty)"
+    info $((XE - 1)) $YE $ZE
+    expect_value 0 inactive "W (full isempty channel)"
+    ene_aspect isempty
+    expect_ene_value 0 "W (full isempty exact)" isempty
+    probe $((XE - 3)) $YE $ZE
+    [ "$PROBE_VALUE" = "0" ] || fail "W: the probe at the lamp reads $PROBE_VALUE, expected 0"
+    lamp_dark $((XE - 3)) $YE $ZE "W (full isempty)"
+    machine_aspect_select $((XE - 1)) $YE $ZE east isnonempty "W (full isnonempty)"
+    info $((XE - 1)) $YE $ZE
+    expect_value 15 active "W (full isnonempty channel)"
+    ene_aspect isnonempty
+    expect_ene_value 15 "W (full isnonempty exact)" isnonempty
+    probe $((XE - 3)) $YE $ZE
+    [ "$PROBE_VALUE" = "15" ] || fail "W: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XE - 3)) $YE $ZE "W (full isnonempty)"
+    machine_aspect_select $((XE - 1)) $YE $ZE east amount "W (amount reselected after booleans)"
+    info $((XE - 1)) $YE $ZE
+    expect_value 15 active "W (amount after booleans channel)"
+    ene_exact
+    expect_ene 1000000 "W (amount exact after booleans)"
     say "integrateddynamics aspect $((XE - 1)) $YE $ZE east fillratio"
     ctl wait 12 >/dev/null
     local ene_refusal
@@ -950,6 +1036,13 @@ run() {
     case "$ene_refusal" in
         *unknown\ aspect*) echo "  $ene_refusal" >&2 ;;
         *) fail "W: an uncarried machine aspect was not refused: ${ene_refusal:-no reply}" ;;
+    esac
+    say "integrateddynamics aspect $((XE - 1)) $YE $ZE east caninsert"
+    ctl wait 12 >/dev/null
+    ene_refusal=$(newest 'unknown aspect')
+    case "$ene_refusal" in
+        *unknown\ aspect*) echo "  $ene_refusal" >&2 ;;
+        *) fail "W: the caninsert aspect was not refused: ${ene_refusal:-no reply}" ;;
     esac
     say "integrateddynamics battery $((XE - 1)) $YE $ZE 100"
     ctl wait 12 >/dev/null
@@ -1071,15 +1164,38 @@ run() {
     expect_value 15 active "X (amount reselected channel)"
     ene_exact
     expect_ene "$EXPECT_GEN" "X (amount exact after capacity)"
-    say "integrateddynamics aspect $((XG - 1)) $YG $ZG east amount"
-    ctl wait 8 >/dev/null
-    local gen_reply
-    gen_reply=$(newest '\): aspect ')
-    echo "  ${gen_reply:-no aspect reply}" >&2
-    case "$gen_reply" in
-        *"aspect amount"*) ;;
-        *) fail "X: the aspect command did not report amount: ${gen_reply:-no reply}" ;;
-    esac
+    machine_aspect_select $((XG - 1)) $YG $ZG east isfull "X (generator isfull)"
+    info $((XG - 1)) $YG $ZG
+    expect_value 15 active "X (generator isfull channel)"
+    ene_aspect isfull
+    expect_ene_value 15 "X (generator isfull exact)" isfull
+    probe $((XG - 3)) $YG $ZG
+    [ "$PROBE_VALUE" = "15" ] || fail "X: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XG - 3)) $YG $ZG "X (generator isfull)"
+    machine_aspect_select $((XG - 1)) $YG $ZG east isempty "X (generator isempty)"
+    info $((XG - 1)) $YG $ZG
+    expect_value 0 inactive "X (generator isempty channel)"
+    ene_aspect isempty
+    expect_ene_value 0 "X (generator isempty exact)" isempty
+    probe $((XG - 3)) $YG $ZG
+    [ "$PROBE_VALUE" = "0" ] || fail "X: the probe at the lamp reads $PROBE_VALUE, expected 0"
+    lamp_dark $((XG - 3)) $YG $ZG "X (generator isempty)"
+    machine_aspect_select $((XG - 1)) $YG $ZG east isnonempty "X (generator isnonempty)"
+    info $((XG - 1)) $YG $ZG
+    expect_value 15 active "X (generator isnonempty channel)"
+    ene_aspect isnonempty
+    expect_ene_value 15 "X (generator isnonempty exact)" isnonempty
+    probe $((XG - 3)) $YG $ZG
+    [ "$PROBE_VALUE" = "15" ] || fail "X: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XG - 3)) $YG $ZG "X (generator isnonempty)"
+    machine_aspect_select $((XG - 1)) $YG $ZG east amount "X (amount reselected after booleans)"
+    info $((XG - 1)) $YG $ZG
+    expect_value 15 active "X (amount after booleans channel)"
+    ene_exact
+    expect_ene "$EXPECT_GEN" "X (amount exact after booleans)"
+    # No re-select of `amount` here either (see W above): it was just
+    # reselected after the booleans and asserted exact, and a same-value
+    # re-set is refused as a no-op merge.
     say "integrateddynamics fuel $((XG - 1)) $YG $ZG 1"
     ctl wait 12 >/dev/null
     local gen_refusal

@@ -1,4 +1,4 @@
-# Integrated Dynamics → Horizon (slices 1–9)
+# Integrated Dynamics → Horizon (slices 1–10)
 
 Port of **Integrated Dynamics 1.38.2** (`CyclopsMC/IntegratedDynamics`, **MIT**
 per the jar's `META-INF/neoforge.mods.toml`), Minecraft 1.21.1 NeoForge, from
@@ -10,7 +10,11 @@ Provenance, the jar inventory and the upstream behaviour:
 [`FINDINGS.md`](FINDINGS.md). The jar is kept at
 `ports/_shared/carry-work/integrateddynamics/`.
 
-**Package version 0.2.9** — slice 9 (the Machine Reader `capacity` aspect) **recut at
+**Package version 0.2.10** — slice 10 (the Machine Reader energy booleans
+`isfull`/`isempty`/`isnonempty`) at
+`7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.109 (slice 9's 0.2.9
+was the `capacity` aspect **recut at
 `7ec3f5b46c2cd06bff377e8080bffef3e7edff19`** + horizon-mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.109 (the 2026-12-14 campaign pin;
 recut + capacity are one slice, stated expressly in slice 9 below). Slice 8's 0.2.8 (the Coal
@@ -871,28 +875,120 @@ ports/_shared/bin/launcher-pinbuilt-7ec3f5b/horizon-launcher`, exit 0,
 | control: same Nightly **without** the package (shared pair, then `GAME=$CONTROL_GAME`) | `e2e-control-local.log`, `e2e-control-launcherenv.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` (both) |
 | forwarded e2e attempts | `e2e-forwarded.log` (exit 127, relative path), `e2e-forwarded2.log` (`missing horizon-client` + `EXIT:1`), `e2e-control.log` (far-side stale resources, `fluid_state_definitions Missing`, `EXIT:3`) | the local legs above passed |
 
+## Slice 10: the Machine Reader energy booleans
+
+**Chosen from** gap 2's remainder after `amount` (slice 7) and `capacity`
+(slice 9), gate-first (logged in
+`ports/_shared/evidence/integrateddynamics-energybooleans/gate.log`, verdict
+EXPRESSIBLE). Upstream at tag `1.21.1-1.38.2` (commit
+`807508c12286c26dd7d97b059bdb450f18af6ca8`), re-cited this slice:
+`Aspects.java:626-629` `BOOLEAN_ISENERGYFULL` is property `isfull`
+(`getEnergyStored() == getMaxEnergyStored()`), `:630-633` `isempty` is
+`getEnergyStored() == 0`, `:634-637` `isnonempty` is `getEnergyStored() != 0`,
+each on the per-side `EnergyStorage` (`:597`). The pin answers the same two
+numbers per side through slice 9's `energy_at` route (`amount()` +
+`capacity()` on the `ENERGY` handler), so the three booleans are pure
+functions of answers already read — no new state (the aspect name is already
+saved per face), no new pin surface.
+
+### What the slice does
+
+- **`isfull`/`isempty`/`isnonempty` aspects** per Machine Reader face,
+  selected by `/integrateddynamics aspect <pos> <face> <name>` like `amount`
+  and `capacity`. `machine_reading` returns upstream's boolean redstone form
+  (15/0), so the `energies east=<name>:N` readout parses exact 15/0 and the
+  channel clamp keeps 15/0: empty battery `isempty:15` with `isfull:0` and
+  `isnonempty:0`; full battery (1,000,000 FE) `isfull:15` and `isnonempty:15`
+  with `isempty:0`; generator at its full 32,000 reads the same trio.
+- **Runtime**: `MachineAspect::IsFull`/`IsEmpty`/`IsNonEmpty` beside
+  `Amount`/`Capacity`, with `isfull = capacity > 0 && stored == capacity`,
+  `isempty = capacity > 0 && stored == 0`, `isnonempty = stored != 0`.
+- **Still refused by name**: `caninsert`, `canextract`, `isenergy`,
+  `isreceiver`, `isprovider` (the pin handler exposes amount/capacity reads
+  and transactional insert/extract, but no can-receive/can-extract/simulate
+  query) and `fillratio` (double). String/list stay
+  `blocked(typed-value: value-types)`.
+
+### Deliberate deviations
+
+| Upstream | Here | Why |
+|---|---|---|
+| A present storage with max == stored == 0 reads isfull and isempty both true; an absent storage reads all three false | `energy_at` answers (0,0) for both cases, so both read false | absent matches upstream exactly; every buffer this package declares has capacity > 0 (battery 1,000,000, generator 32,000), so present-buffer behaviour matches exactly too. The only divergence is a hypothetical present 0-capacity buffer, pinned by a unit test on the (0,0) input |
+| The reader's value is the bound aspect's typed boolean on the network's variable system | the boolean's exact 15/0 is the `info` readout, and 15/0 joins the one strongest-reading channel | one integer channel per network (slice 1); per-part typed channels are gap 8 |
+| Generator scope | the full-state boolean trio is asserted in game (generator at 32,000 = its capacity); a mid-burn partial is not separately asserted | recorded scope in the gate log; the partial case is covered by the pure-function unit test |
+
+### Coverage (slice 10)
+
+| family in the jar | state | where |
+|---|---|---|
+| aspect `isempty`/`isfull`/`isnonempty` on the empty Energy Battery, exact | **tested** | e2e W (`energies east=isempty:15` channel/probe 15 lamp lit; `isfull:0` and `isnonempty:0` dark) |
+| aspect `isfull`/`isempty`/`isnonempty` on the full battery (1,000,000 FE), exact | **tested** | e2e W (`isfull:15`, `isnonempty:15`, `isempty:0`, channel/probe exact) |
+| aspect trio on the Coal Generator at full 32,000, exact | **tested** | e2e X (`isfull:15`, `isempty:0`, `isnonempty:15`, channel/probe exact) |
+| `/integrateddynamics aspect` boolean selection | **tested** | e2e W/X (`aspect isempty`/`isfull`/`isnonempty` accepted and reported) |
+| aspects `caninsert`/`canextract`/`isenergy`/`isreceiver`/`isprovider`/`fillratio` | **refused by name (unchanged)** | e2e W refuses `caninsert` (and `fillratio` since slice 9); the handler exposes no such query at this pin |
+| cable network, readers, battery, generator (slices 1–9) | **tested same run** | e2e A–G, Q/R/S, T, U/U2, V/V2, W/W2, X/X2, H–P on the 0.2.10 bytes |
+| string/list and every other typed value | **blocked(typed-value: value-types)** | unchanged; refused by name in e2e S |
+
+### Red → green (slice 10, TDD)
+
+1. **Red**: the new boolean tests against `MachineAspect`/`machine_reading`
+   failed forwarded with `error[E0599]: no variant … IsFull/IsEmpty/IsNonEmpty`,
+   exit 101 (`sdk-test-red-forwarded.log`). **Green**: the three arms beside
+   `Amount`/`Capacity` — **49 tests pass** (`sdk-test-final-forwarded.log`;
+   re-run fresh forwarded as `finish-unit-forwarded.log`).
+
+### In-game legs (slice 10)
+
+Launcher 0.2.109 refuses the `7ec3f5b` SDK index (exit 10, slice 9 record);
+the modded game was built with the pin-built launcher
+(`HORIZON_LAUNCHER_OVERRIDE=ports/_shared/bin/launcher-pinbuilt-7ec3f5b/horizon-launcher`,
+`launcher-build-pinbuilt-local.log`; forwarded launcher attempt
+`launcher-build-forwarded.log` exit 7). Legs in
+`ports/_shared/evidence/integrateddynamics-energybooleans/` as `finish-e2e-*.log`:
+
+| Leg | Log | Result |
+|---|---|---|
+| package leg | `finish-e2e-default.log` | **PASS** + `EXIT:0`: A–G, Q/R/S, T, U/U2, V/V2, W (empty `isempty:15`/`isfull:0`/`isnonempty:0`, full `isfull:15`/`isempty:0`/`isnonempty:15`, channel/probe exact), X (generator trio at 32,000), X2, H–P — same run |
+| selftest: `SELFTEST=B` (empty-battery isempty channel demands 14) | `finish-e2e-selftest-b.log` | **FAIL** `W (empty isempty channel): the cable's value is 15, expected 14` + `EXIT:1` |
+| selftest: `SELFTEST=D` (full-battery isfull channel demands 14) | `finish-e2e-selftest-d.log` | **FAIL** `W (full isfull channel): the cable's value is 15, expected 14` + `EXIT:1` |
+| control: same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `finish-e2e-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
+| forwarded e2e attempt | `finish-e2e-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
+
+The predecessor's first default log (`e2e-default.log` in the same evidence
+dir) ended `FAIL: W: the aspect command did not report amount: no reply` +
+`EXIT:1`: a harness bug, not a product failure. The harness re-selected the
+already-selected `amount` aspect, whose same-value block-entity merge the pin
+answers `Ok(false)` (no change), so the product replied "the aspect could not
+be set" and the harness pattern missed that reply form. The empty-battery
+boolean assertions in that same log had already passed exact. The harness fix
+removes the two redundant no-op reselects (W and X); every parsed value
+assertion is unchanged, and the fresh default leg above supersedes that log.
+Package bytes are unchanged by the harness fix (0.2.10,
+sha256 `ae7f4486a172aadceb2f5ad67c4e8888057eacf6e0fc968f012626d735fbbd5c`).
+
 ## Next slice
 
-From gap 2's remaining Machine Reader energy family (after `amount` slice 7 and
-`capacity` slice 9): the **energy booleans** `isfull`/`isempty`/`isnonempty`
-(upstream `Aspects.java` `BOOLEAN_ISENERGYFULL`/`ISENERGYEMPTY`/`ISENERGYNONEMPTY`
-over the same per-side `EnergyStorage` the `amount`/`capacity` reads use) — they
-fit the one-integer channel as 15/0 exactly as the World Reader's booleans do
-(slice 2), need no new state (the aspect name is already saved per face) and no
-new pin surface (the handler's `amount()`/`capacity()` answers suffice:
-full = amount == capacity > 0, empty = amount == 0, nonempty = amount > 0).
-Gate first: re-cite the three upstream booleans and confirm no other energy
-boolean (`caninsert`/`canextract`/`isenergy` need per-side fill/drain answers
-the handler does not expose as reads — those stay refused by name). In-game
-assertion: on a cable facing an empty battery, `isempty` reads channel/probe
-15 with the exact readout naming the aspect and `isfull` reads 0 (the
-differential pair on one face); facing the full battery (1,000,000 FE)
-`isfull` reads 15 and `isempty` 0; a `SELFTEST` inversion of either parsed
-channel fails with EXIT:1 naming the observed value, and every earlier leg
-(A–G, Q/R/S, T, U/U2, V/V2, W/W2, X/X2, H–P) green in the same run. String and
-list stay `blocked(typed-value: value-types)`; `fillratio` (double) stays
-not ported with them. (The remaining machines of gap 6 — squeezer, drying
-basin — wait on the menril chain, gap 5.)
+From gap 2's remaining Machine Reader energy family (after `amount` slice 7,
+`capacity` slice 9 and the booleans slice 10): **`fillratio`** (upstream
+`DOUBLE_ENERGYFILLED`, `Aspects.java` machine family beside `amount`/
+`capacity`) — it is a pure function of the same per-side `amount()`/
+`capacity()` answers (`stored / capacity`, 0 when capacity is 0), so it needs
+no new pin surface and no new state. Gate first: re-cite the upstream
+definition and edge semantics (capacity 0, absent storage), and design the
+exact readout form (the one-integer channel cannot carry a double, so the
+`info` readout must print the ratio exactly — e.g. `energies
+east=fillratio:0.5` at 500,000 of 1,000,000 — while the channel carries a
+documented clamp), keeping the typed-value network use
+`blocked(typed-value: value-types)`. In-game assertion: on the battery at
+500,000 FE the readout parses `fillratio:0.5` exact (and `fillratio:1` at
+1,000,000, `fillratio:0` empty, generator `fillratio:1` at 32,000); a
+`SELFTEST` inversion of either parsed ratio fails with EXIT:1 naming the
+observed value, and every earlier leg (A–G, Q/R/S, T, U/U2, V/V2, W/W2, X/X2,
+H–P, plus the slice 10 booleans) green in the same run. `caninsert`/
+`canextract`/`isenergy`/`isreceiver`/`isprovider` stay refused by name until
+the pin handler exposes a per-side can-receive/can-extract/simulate query.
+(The remaining machines of gap 6 — squeezer, drying basin — wait on the
+menril chain, gap 5.)
 
 ## Pin migration to `0a875da` (2026-11-21)
 
@@ -1500,7 +1596,29 @@ to its sha):
 | control: same Nightly **without** the package (shared pair local, and `GAME=$CONTROL_GAME`) | `e2e-control-local.log`, `e2e-control-launcherenv.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` (both) |
 | forwarded e2e attempts | `e2e-forwarded.log`, `e2e-forwarded2.log`, `e2e-control.log` | exit 127 (relative path), then `missing horizon-client` + `EXIT:1`, then far-side stale resources `EXIT:3` — the local legs above passed |
 
+Fresh legs on the 0.2.10 bytes (`7ec3f5b` pin-built-launcher game, logs in
+`integrateddynamics-energybooleans/` as `finish-e2e-*.log`; the
+forwarded-pull hazard protocol held — backups before every forwarded pull,
+`restore-hazard.sh` + hash-check + gates after each, and the canonical
+`sdk-test.log` now carries this slice's 49-test forwarded log with
+`backup-sdk-test.log` and `baseline-hashes.txt` updated to its sha):
+
+| Leg | Log | Result |
+|---|---|---|
+| package leg | `finish-e2e-default.log` | **PASS** + `EXIT:0`: A–G (redstone), Q–S (typed store), T (long), U (inventory), V (fluid), W (energy battery + capacity + booleans: empty `isempty:15`/`isfull:0`/`isnonempty:0`, full 1,000,000 `isfull:15`/`isempty:0`/`isnonempty:15`), X (generator capacity + boolean trio at 32,000), X2, H–P (World Reader six aspects) — same run |
+| selftest: `SELFTEST=B` (phase W demands isempty channel 14) | `finish-e2e-selftest-b.log` | **FAIL** `W (empty isempty channel): the cable's value is 15, expected 14` + `EXIT:1` |
+| selftest: `SELFTEST=D` (phase W demands isfull channel 14) | `finish-e2e-selftest-d.log` | **FAIL** `W (full isfull channel): the cable's value is 15, expected 14` + `EXIT:1` |
+| control: same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `finish-e2e-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
+| forwarded e2e attempt | `finish-e2e-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
+| predecessor default leg (superseded) | `e2e-default.log` | **FAIL** `W: the aspect command did not report amount: no reply` + `EXIT:1` — harness no-op reselect bug (see slice 10); the empty-battery booleans in it already passed exact |
+
 Harness facts this leg taught (kept for the next slice):
+
+- Re-selecting an already-selected aspect is a same-value block-entity merge,
+  which the pin answers `Ok(false)` (no change): the product replies "the
+  aspect could not be set" instead of reporting the aspect. The e2e must never
+  re-select the current aspect (slice 10 removed the W and X reselects); a
+  selection step must always change the aspect first.
 
 - `ctl messages` lists chat **newest first**; `grep -m1`/`head -1` is the reply
   just produced, a `tail -1` picks an older phase's line (the first red here was
@@ -1568,7 +1686,22 @@ chunk, the multipart renderer, per-face channels). Recorded for this migration a
 
 ## Changelog for the resubmission
 
-> Version 0.2.9 recuts the package at Horizon `7ec3f5b` (launcher 0.2.109) and
+> Version 0.2.10 adds slice 10, the Machine Reader energy booleans `isfull`,
+> `isempty` and `isnonempty` (upstream `BOOLEAN_ISENERGYFULL`,
+> `BOOLEAN_ISENERGYEMPTY` and `BOOLEAN_ISENERGYNONEMPTY`): facing an empty
+> Energy Battery the info readout reports exact `isempty:15` with `isfull:0`
+> and `isnonempty:0`, and facing the full battery at 1,000,000 FE it reports
+> exact `isfull:15` and `isnonempty:15` with `isempty:0` (the Coal Generator
+> at its full 32,000 FE reads the same trio), while the channel and a writer
+> probe carry the same 15/0. The booleans are pure functions of the per-side
+> amount and capacity the slice 9 route already reads, so there is no new
+> state; `caninsert`, `canextract`, `isenergy`, `isreceiver`, `isprovider`
+> and `fillratio` stay refused by name because the pin handler exposes no
+> can-receive, can-extract or simulate query. Proven in game on the 0.2.10
+> bytes in the same run as every earlier leg (game built with the pin-built
+> launcher while launcher 0.2.109 refuses the new SDK index); SELFTEST=B and
+> SELFTEST=D invert the two parsed boolean channels and fail naming the
+> observed values. Version 0.2.9 recuts the package at Horizon `7ec3f5b` (launcher 0.2.109) and
 > adds slice 9, the Machine Reader `capacity` aspect (upstream
 > `INTEGER_ENERGYCAPACITY`, refused by name since 0.2.7): facing a charged
 > Energy Battery the info readout reports the exact declared capacity
