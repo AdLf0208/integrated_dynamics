@@ -66,9 +66,12 @@
 #     0..15): an empty battery reads 0 (the differential), a battery charged
 #     through the ENERGY capability to 500000 reads exact 500000 with the
 #     channel/probe clamped to 15, and an over-capacity charge clamps to the
-#     1,000,000 capacity; right-clicking a cable face with the Machine
-#     Reader item places it; the `amount` aspect is selected and an
-#     uncarried machine aspect (`capacity`) is refused.
+#     1,000,000 capacity; the `capacity` aspect then reads the declared
+#     1,000,000 exact (`energies east=capacity:1000000`, channel/probe still
+#     clamped to 15) and `amount` reads exact again after reselecting it;
+#     right-clicking a cable face with the Machine Reader item places it;
+#     the `amount` aspect is selected and an uncarried machine aspect
+#     (`fillratio`) is refused.
 #  X  a Machine Reader facing a Coal Generator reads its exact generated FE
 #     (`energies east=amount:N`, unclamped) into the cable channel (clamped
 #     0..15): an unfuelled generator reads 0 (the differential); one coal,
@@ -77,7 +80,9 @@
 #     mid-burn `energy` is exactly 20 x the parsed burning ticks and a full
 #     coal reads exactly 32000 (`amount:32000`, channel/probe clamped to 15,
 #     lamp lit, and still 32000 after further ticks: the buffer is full);
-#     the `amount` aspect is selected, and fuelling a cable or with a
+#     the `capacity` aspect then reads the declared 32000 exact
+#     (`capacity:32000`) and `amount` reads exact again after reselecting
+#     it; the `amount` aspect is selected, and fuelling a cable or with a
 #     non-numeric count is refused with the stored FE unchanged.
 #  X2 right-clicking the Coal Generator with coal puts it in the fuel slot
 #     (parsed `fuel 1`; the coal then loads, `burning` max 1600).
@@ -95,7 +100,11 @@
 # battery holds 500000, the run demands 500001): the energy family's
 # assertion must FAIL. SELFTEST=C flips phase X's expected generation (one
 # coal generates exactly 32000 FE, the run demands 32020): the generator
-# family's assertion must FAIL.
+# family's assertion must FAIL. SELFTEST=K flips phase W's expected battery
+# capacity (the declared buffer holds 1000000, the run demands 1000001):
+# the capacity aspect's assertion must FAIL naming the observed value.
+# SELFTEST=J flips phase X's expected generator capacity (32000 declared,
+# 32001 demanded) the same way.
 set -Eeuo pipefail
 export LC_ALL=C
 [ -z "${ID_DEBUG:-}" ] || set -x
@@ -105,7 +114,7 @@ KEEP=${KEEP:-0}
 
 CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
 PORT=$CLONE/ports/integrateddynamics
-PIN_BIN=$CLONE/ports/_shared/bin/horizon-11cd443
+PIN_BIN=$CLONE/ports/_shared/bin/horizon-7ec3f5b
 CTL=${CTL:-$PIN_BIN/horizon-ctl}
 BIN_ROOT=${HORIZON_TARGET_DIR:-$PORT/target/horizon-cargo}
 GAME=${GAME:-$BIN_ROOT/fast/horizon-client}
@@ -127,6 +136,8 @@ EXPECT_INV=${EXPECT_INV:-7}
 EXPECT_FLUID=${EXPECT_FLUID:-333}
 EXPECT_ENERGY=${EXPECT_ENERGY:-500000}
 EXPECT_GEN=${EXPECT_GEN:-32000}
+EXPECT_CAP_BATT=${EXPECT_CAP_BATT:-1000000}
+EXPECT_CAP_GEN=${EXPECT_CAP_GEN:-32000}
 case "$SELFTEST" in
     1) EXPECT_WORLD_LIGHT=14 ;;   # the World Reader reads 15; H must fail
     A|a) EXPECT_A=14 ;;           # the Redstone Reader reads 15; A must fail
@@ -136,6 +147,8 @@ case "$SELFTEST" in
     F|f) EXPECT_FLUID=334 ;;      # the cauldron holds 333 mB; V must fail
     E|e) EXPECT_ENERGY=500001 ;;  # the battery holds 500000 FE; W must fail
     C|c) EXPECT_GEN=32020 ;;      # one coal generates 32000 FE; X must fail
+    K|k) EXPECT_CAP_BATT=1000001 ;; # the battery capacity is 1000000; W's capacity check must fail
+    J|j) EXPECT_CAP_GEN=32001 ;;  # the generator capacity is 32000; X's capacity check must fail
 esac
 
 [ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL (run launcher-game.sh env <mod>)" >&2; exit 1; }
@@ -363,6 +376,18 @@ ene_exact() { # parse the exact stored FE (`east=amount:500000`) from the newest
 
 expect_ene() { # expect_ene EXPECTED LABEL
     [ "$ENE_AMOUNT" = "$1" ] || fail "$2: the exact stored energy is $ENE_AMOUNT, expected $1"
+}
+
+ene_capacity() { # parse the exact declared capacity (`east=capacity:1000000`) from the newest energies line
+    local line
+    line=$(newest 'energies ')
+    ENE_CAPACITY=$(sed -n 's/.*east=capacity:\([0-9][0-9]*\).*/\1/p' <<<"${line:-}")
+    echo "  ${line:-no energies reply}" >&2
+    [ -n "$ENE_CAPACITY" ] || fail "the energies capacity readout did not parse: ${line:-no reply}"
+}
+
+expect_ene_capacity() { # expect_ene_capacity EXPECTED LABEL
+    [ "$ENE_CAPACITY" = "$1" ] || fail "$2: the exact energy capacity is $ENE_CAPACITY, expected $1"
 }
 
 batt_exact() { # parse the battery's stored FE (`Energy Battery ...: energy N`)
@@ -899,6 +924,27 @@ run() {
     esac
     say "integrateddynamics aspect $((XE - 1)) $YE $ZE east capacity"
     ctl wait 12 >/dev/null
+    ene_reply=$(newest '\): aspect ')
+    echo "  ${ene_reply:-no aspect reply}" >&2
+    case "$ene_reply" in
+        *"aspect capacity"*) ;;
+        *) fail "W: the aspect command did not report capacity: ${ene_reply:-no reply}" ;;
+    esac
+    info $((XE - 1)) $YE $ZE
+    expect_value 15 active "W (battery capacity clamped channel)"
+    ene_capacity
+    expect_ene_capacity "$EXPECT_CAP_BATT" "W (battery capacity exact)"
+    probe $((XE - 3)) $YE $ZE
+    [ "$PROBE_VALUE" = "15" ] || fail "W: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XE - 3)) $YE $ZE "W (battery capacity)"
+    say "integrateddynamics aspect $((XE - 1)) $YE $ZE east amount"
+    ctl wait 12 >/dev/null
+    info $((XE - 1)) $YE $ZE
+    expect_value 15 active "W (amount reselected channel)"
+    ene_exact
+    expect_ene 1000000 "W (amount exact after capacity)"
+    say "integrateddynamics aspect $((XE - 1)) $YE $ZE east fillratio"
+    ctl wait 12 >/dev/null
     local ene_refusal
     ene_refusal=$(newest 'unknown aspect')
     case "$ene_refusal" in
@@ -1003,6 +1049,28 @@ run() {
     probe $((XG - 3)) $YG $ZG
     [ "$PROBE_VALUE" = "15" ] || fail "X: the probe at the lamp reads $PROBE_VALUE, expected 15"
     lamp_lit $((XG - 3)) $YG $ZG "X (generated)"
+    say "integrateddynamics aspect $((XG - 1)) $YG $ZG east capacity"
+    ctl wait 12 >/dev/null
+    local gen_cap_reply
+    gen_cap_reply=$(newest '\): aspect ')
+    echo "  ${gen_cap_reply:-no aspect reply}" >&2
+    case "$gen_cap_reply" in
+        *"aspect capacity"*) ;;
+        *) fail "X: the aspect command did not report capacity: ${gen_cap_reply:-no reply}" ;;
+    esac
+    info $((XG - 1)) $YG $ZG
+    expect_value 15 active "X (generator capacity clamped channel)"
+    ene_capacity
+    expect_ene_capacity "$EXPECT_CAP_GEN" "X (generator capacity exact)"
+    probe $((XG - 3)) $YG $ZG
+    [ "$PROBE_VALUE" = "15" ] || fail "X: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XG - 3)) $YG $ZG "X (generator capacity)"
+    say "integrateddynamics aspect $((XG - 1)) $YG $ZG east amount"
+    ctl wait 12 >/dev/null
+    info $((XG - 1)) $YG $ZG
+    expect_value 15 active "X (amount reselected channel)"
+    ene_exact
+    expect_ene "$EXPECT_GEN" "X (amount exact after capacity)"
     say "integrateddynamics aspect $((XG - 1)) $YG $ZG east amount"
     ctl wait 8 >/dev/null
     local gen_reply

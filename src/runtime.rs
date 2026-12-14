@@ -386,25 +386,29 @@ pub fn fluid_redstone_level(amount: u64) -> u8 {
 /// Machine Reader part (`PartTypeMachineReader`): `amount` and `capacity`
 /// integers, a `fillratio` double, and eight booleans (`isenergy`, `isreceiver`,
 /// `isprovider`, `canextract`, `caninsert`, `isfull`, `isempty`, `isnonempty`).
-/// This slice carries the brief's minimum, `amount` - the target storage's
-/// stored energy, 0 when no storage answers on the part's side. `capacity` and
-/// `fillratio` stay refused by name; the booleans are not ported.
+/// This port carries `amount` (slice 7) and `capacity` (slice 9) - the target
+/// storage's stored energy and its maximum, 0 when no storage answers on the
+/// part's side. `fillratio` stays refused by name; the booleans are not ported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MachineAspect {
     /// `read.integer.fe.amount`: the stored energy of the storage on the
     /// part's face (0 for an absent storage).
     Amount,
+    /// `read.integer.fe.capacity`: the storage's maximum energy on the part's
+    /// face (0 for an absent storage), independent of the stored amount.
+    Capacity,
 }
 
 impl MachineAspect {
     /// Every aspect this slice carries, in the order `info` lists them.
-    pub const ALL: [MachineAspect; 1] = [MachineAspect::Amount];
+    pub const ALL: [MachineAspect; 2] = [MachineAspect::Amount, MachineAspect::Capacity];
 
     /// The aspect a saved aspect name selects; `None` for a name this slice does
     /// not carry (including `none`, a face that never had one chosen).
     pub fn from_name(name: &str) -> Option<MachineAspect> {
         match name {
             "amount" => Some(MachineAspect::Amount),
+            "capacity" => Some(MachineAspect::Capacity),
             _ => None,
         }
     }
@@ -413,15 +417,18 @@ impl MachineAspect {
     pub fn name(self) -> &'static str {
         match self {
             MachineAspect::Amount => "amount",
+            MachineAspect::Capacity => "capacity",
         }
     }
 }
 
 /// The exact reading a Machine Reader aspect takes from the storage on its
-/// face: upstream's stored energy (its `IEnergyStorage.getEnergyStored()`).
-pub fn machine_reading(aspect: MachineAspect, stored: u32) -> u64 {
+/// face: upstream's stored energy (`IEnergyStorage.getEnergyStored()`) for
+/// `amount`, its maximum (`getMaxEnergyStored()`) for `capacity`.
+pub fn machine_reading(aspect: MachineAspect, stored: u32, capacity: u32) -> u64 {
     match aspect {
         MachineAspect::Amount => u64::from(stored),
+        MachineAspect::Capacity => u64::from(capacity),
     }
 }
 
@@ -1211,14 +1218,22 @@ mod tests {
     #[test]
     fn the_machine_amount_aspect_round_trips_its_name() {
         // Slice 7 carries upstream's INTEGER_ENERGYSTORED (`Aspects.Read.Machine`,
-        // property `amount`); the capacity/fillratio aspects do not parse here.
-        assert_eq!(MachineAspect::ALL, [MachineAspect::Amount]);
+        // property `amount`); slice 9 adds INTEGER_ENERGYCAPACITY (property
+        // `capacity`, Aspects.java:643-647); the fillratio aspect does not parse here.
+        assert_eq!(
+            MachineAspect::ALL,
+            [MachineAspect::Amount, MachineAspect::Capacity]
+        );
         assert_eq!(
             MachineAspect::from_name("amount"),
             Some(MachineAspect::Amount)
         );
         assert_eq!(MachineAspect::Amount.name(), "amount");
-        assert_eq!(MachineAspect::from_name("capacity"), None);
+        assert_eq!(
+            MachineAspect::from_name("capacity"),
+            Some(MachineAspect::Capacity)
+        );
+        assert_eq!(MachineAspect::Capacity.name(), "capacity");
         assert_eq!(MachineAspect::from_name("fillratio"), None);
         assert_eq!(MachineAspect::from_name("none"), None);
     }
@@ -1228,11 +1243,11 @@ mod tests {
         // Upstream's amount aspect reads the target storage's stored energy (0 for an
         // absent storage); the exact FE stays the readout, and only the redstone level
         // a cable network sees clamps to 0..15.
-        assert_eq!(machine_reading(MachineAspect::Amount, 0), 0);
-        assert_eq!(machine_reading(MachineAspect::Amount, 7), 7);
-        assert_eq!(machine_reading(MachineAspect::Amount, 500_000), 500_000);
+        assert_eq!(machine_reading(MachineAspect::Amount, 0, 0), 0);
+        assert_eq!(machine_reading(MachineAspect::Amount, 7, 0), 7);
+        assert_eq!(machine_reading(MachineAspect::Amount, 500_000, 0), 500_000);
         assert_eq!(
-            machine_reading(MachineAspect::Amount, u32::MAX),
+            machine_reading(MachineAspect::Amount, u32::MAX, 0),
             u64::from(u32::MAX)
         );
         assert_eq!(machine_redstone_level(0), 0);
@@ -1240,6 +1255,31 @@ mod tests {
         assert_eq!(machine_redstone_level(15), 15);
         assert_eq!(machine_redstone_level(500_000), 15);
         assert_eq!(machine_redstone_level(u64::MAX), 15);
+    }
+
+    #[test]
+    fn a_capacity_aspect_reads_the_declared_buffer_capacity_exactly() {
+        // Upstream's INTEGER_ENERGYCAPACITY reads the target storage's
+        // getMaxEnergyStored() (0 for an absent storage), independent of the
+        // stored amount: the battery's declared 1,000,000 and the generator's
+        // declared 32,000 read exact while the channel clamps to 15.
+        assert_eq!(machine_reading(MachineAspect::Capacity, 0, 0), 0);
+        assert_eq!(
+            machine_reading(MachineAspect::Capacity, 500_000, 1_000_000),
+            1_000_000
+        );
+        assert_eq!(
+            machine_reading(MachineAspect::Capacity, 32_000, 32_000),
+            32_000
+        );
+        assert_eq!(
+            machine_reading(MachineAspect::Capacity, 0, u32::MAX),
+            u64::from(u32::MAX)
+        );
+        assert_eq!(
+            machine_redstone_level(machine_reading(MachineAspect::Capacity, 500_000, 1_000_000)),
+            15
+        );
     }
 
     #[test]

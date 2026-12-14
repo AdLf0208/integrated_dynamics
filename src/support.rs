@@ -450,24 +450,25 @@ fn machine_aspect(host: &dyn Host, level: LevelRef, pos: Pos, face: usize) -> Ma
     }
 }
 
-/// The stored energy of the block at `target`, reached through `side` (the
-/// target's face toward the cable): upstream's machine energy aspects read
-/// `Capabilities.EnergyStorage.BLOCK` of the target on the part's side
-/// (`EnergyHelpers.getEnergyStorage`), and the pin answers the same storage
-/// through its `ENERGY` capability handler for the block (a mod block entity's
-/// declared buffer - the Energy Battery machine below). No storage there, or
-/// a side the buffer refuses, contributes 0, as upstream's null storage reads
-/// amount 0.
-fn energy_amount_at(
+/// The stored energy and declared capacity of the block at `target`, reached
+/// through `side` (the target's face toward the cable): upstream's machine
+/// energy aspects read `Capabilities.EnergyStorage.BLOCK` of the target on
+/// the part's side (`EnergyHelpers.getEnergyStorage`), and the pin answers
+/// the same storage through its `ENERGY` capability handler for the block (a
+/// mod block entity's declared buffer - the Energy Battery machine below):
+/// `amount` is its stored FE, `capacity` its declared maximum. No storage
+/// there, or a side the buffer refuses, contributes (0, 0), as upstream's
+/// null storage reads amount and capacity 0.
+fn energy_at(
     host: &mut dyn ServerHost,
     level: LevelRef,
     target: Pos,
     side: Direction,
-) -> u32 {
+) -> (u32, u32) {
     let Some(handler) = level.capability(&mut *host, &ENERGY, target, Some(side)) else {
-        return 0;
+        return (0, 0);
     };
-    handler.amount(&mut *host)
+    (handler.amount(&mut *host), handler.capacity(&mut *host))
 }
 
 /// Whether the block at `pos` is an Energy Battery.
@@ -964,9 +965,9 @@ pub(crate) fn on_level_tick_post(host: &mut dyn ServerHost, level: LevelRef) {
                     let target = neighbours(pos)[face];
                     let aspect = machine_aspect(&*host, level, pos, face);
                     let side = Direction::ALL[face].opposite();
-                    let stored = energy_amount_at(&mut *host, level, target, side);
+                    let (stored, capacity) = energy_at(&mut *host, level, target, side);
                     readings.push(i32::from(machine_redstone_level(machine_reading(
-                        aspect, stored,
+                        aspect, stored, capacity,
                     ))));
                 }
             }
@@ -1914,8 +1915,9 @@ fn fluids_line(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, parts: Part
 }
 
 /// The Machine Readers' exact readings on a cable as `east=amount:500000`
-/// (the aspect name and its exact, unclamped stored FE — the channel value
-/// above is the same reading clamped to 0..15); empty when the cable has none.
+/// or `east=capacity:1000000` (the aspect name and its exact, unclamped
+/// stored FE or declared capacity — the channel value above is the same
+/// reading clamped to 0..15); empty when the cable has none.
 fn energies_line(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, parts: PartSlots) -> String {
     parts
         .machine_reader_faces()
@@ -1923,12 +1925,12 @@ fn energies_line(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, parts: Pa
             let target = neighbours(pos)[face];
             let side = Direction::ALL[face].opposite();
             let aspect = machine_aspect(&*host, level, pos, face);
-            let stored = energy_amount_at(&mut *host, level, target, side);
+            let (stored, capacity) = energy_at(&mut *host, level, target, side);
             format!(
                 "{}={}:{}",
                 FACE_NAMES[face],
                 aspect.name(),
-                machine_reading(aspect, stored)
+                machine_reading(aspect, stored, capacity)
             )
         })
         .collect::<Vec<_>>()

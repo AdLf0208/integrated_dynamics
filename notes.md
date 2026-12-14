@@ -1,4 +1,4 @@
-# Integrated Dynamics → Horizon (slices 1–8)
+# Integrated Dynamics → Horizon (slices 1–9)
 
 Port of **Integrated Dynamics 1.38.2** (`CyclopsMC/IntegratedDynamics`, **MIT**
 per the jar's `META-INF/neoforge.mods.toml`), Minecraft 1.21.1 NeoForge, from
@@ -10,21 +10,23 @@ Provenance, the jar inventory and the upstream behaviour:
 [`FINDINGS.md`](FINDINGS.md). The jar is kept at
 `ports/_shared/carry-work/integrateddynamics/`.
 
-**Package version 0.2.8** — slice 8 (the Coal Generator, burning coal into a declared
-energy buffer a facing Machine Reader reads) on the **recut pin
-`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** + horizon-mixins
-`e59da9094f0c2fdda6c627fe9eff22dec6a906f0` (the 2026-12-09 campaign pin; slice 6's 0.2.6 added
-the Fluid Reader, slice 5's 0.2.5 the Inventory Reader, slice 4's 0.2.4 the `long` typed value,
-slice 3's 0.2.3 the Variable Store minimum at the same pin, slice 2's 0.2.2 was built at the
+**Package version 0.2.9** — slice 9 (the Machine Reader `capacity` aspect) **recut at
+`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`** + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.109 (the 2026-12-14 campaign pin;
+recut + capacity are one slice, stated expressly in slice 9 below). Slice 8's 0.2.8 (the Coal
+Generator) was on the retired `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` pin (the 2026-12-09 pin;
+slice 6's 0.2.6 added the Fluid Reader, slice 5's 0.2.5 the Inventory Reader, slice 4's 0.2.4 the
+`long` typed value, slice 3's 0.2.3 the Variable Store minimum, slice 2's 0.2.2 was built at the
 retired `0a875da`, 0.2.0/0.2.1 at `0b14f8a`; slice 7's 0.2.7 added the Energy Battery).
-`src/runtime.rs` grew by slices 3–8's rules; a new
+`src/runtime.rs` grew by slices 3–9's rules; a new
 slice is the recorded reason to extend it
 ([slice 3](#slice-3--recut-to-11cd443-the-variable-store-minimum),
 [slice 4](#slice-4-the-long-typed-value),
 [slice 5](#slice-5-the-inventory-reader-count),
 [slice 6](#slice-6-the-fluid-reader-amount),
 [slice 7](#slice-7-the-energy-battery-and-the-machine-reader),
-[slice 8](#slice-8-the-coal-generator)).
+[slice 8](#slice-8-the-coal-generator),
+[slice 9](#slice-9-the-machine-reader-capacity-aspect-recut-at-7ec3f5b)).
 
 **Class + tier:** `content` / **`deep`** (ledger row; provenance
 `ports/_shared/source-map/atm10-sources.csv`). Approach per Horizon's
@@ -759,25 +761,138 @@ failed exit 1 with diffs, `sdk-fmt-forwarded.log`, then scoped-local fmt
 clean, `sdk-fmt-local.log`); the forwarded `--check` is clean on the final
 bytes (`sdk-fmt-forwarded2.log`).
 
+## Slice 9: the Machine Reader capacity aspect (recut at `7ec3f5b`)
+
+**Recut first, stated expressly: recut + capacity are ONE slice.** The package moved
+from `11cd443` (0.2.8) to the 2026-12-14 campaign pin
+`7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.109, as the first step of this
+slice (owner override dispatched during repin adoption in flight:
+`var/migration/repin-execution-7ec3f5b.md` did not exist at dispatch — it landed
+mid-slice and was read; local pin `ports/_shared/pins/horizon-7ec3f5b` + SDK
+`ports/_shared/sdk/7ec3f5b` verified locally). Recut proof before any new behaviour:
+manifest pin changed only, forwarded `cargo horizon-mod build` first failed on the
+remote's stale tool (`calls.json: unknown asset kind "calls"`, exit 1 —
+`build-recut-forwarded.log`), scoped-local with a tool built once from the pin
+checkout also failed identically (old PATH tool), then the pin-built tool fetched
+SDK `7ec3f5b` and built (`build-recut-local2.log`); unchanged sources then passed
+forwarded `cargo test` at the new pin — **47 passed** (`sdk-test-recut-forwarded.log`).
+No runtime signature broke at `7ec3f5b`, so no glue adaptation was needed for the
+recut itself. Census rechecked (no blockstates touched): cable 46,656 + battery 1 +
+generator 1 + variablestore 1 states, all within the 65,536-state limit; the capacity
+aspect adds no state (the aspect name is already saved per face).
+
+**Chosen from** gap 2 (the Machine Reader aspects slice 7 deferred), gate-first
+(logged in `ports/_shared/evidence/integrateddynamics-capacityaspect/gate.log`).
+Upstream at tag `1.21.1-1.38.2` (commit `807508c12286c26dd7d97b059bdb450f18af6ca8`),
+re-cited this slice: `Aspects.java:597` reads the target's
+`Capabilities.EnergyStorage.BLOCK` on the part's side; `:639-642`
+`INTEGER_ENERGYSTORED` is property `amount` (`getEnergyStored()` or 0); **`:643-647`
+`INTEGER_ENERGYCAPACITY` is property `capacity` (`getMaxEnergyStored()` or 0)** —
+refused by name since slice 7 (e2e W) until this slice. The pin answers the same
+storage per side: the `ENERGY` capability's `EnergyHandler::capacity(host) -> u32`
+(`energy_capability.rs:16`, beside `amount()`), backed by `energy_capacity(at)`
+behind the same per-side `energy_buffer(at)` gate as the amount read (a side that
+reaches a fill or a drain; the battery reaches both ways on every face, the
+generator by its extract faces). String and list stay
+`blocked(typed-value: value-types)` and were not attempted.
+
+### What the slice does
+
+- **`capacity` aspect** per Machine Reader face, saved as `aspect_<face>` like
+  `amount` (a placed part still defaults to `amount`; `/integrateddynamics aspect
+  <pos> <face> capacity` selects it, operator-only, and `fillratio` is now the
+  refused-by-name example). The reading is upstream's maximum stored energy
+  through the `ENERGY` handler's `capacity()` on the target's side toward the
+  cable; no storage there reads 0.
+- **Same channel rule as slices 1–8**: the exact capacity is reported unclamped
+  by `/integrateddynamics info` as an `energies east=capacity:N` line (and the
+  aspect joins the `aspects` line), while its 0..15 clamp feeds the one
+  strongest-reading channel: a charged battery reads exact `capacity:1000000`
+  at the cable with channel/probe 15, and the generator reads exact
+  `capacity:32000`. Reselecting `amount` reads the exact stored FE again on
+  both faces (`amount:1000000` battery, `amount:32000` generator).
+- **Runtime**: `MachineAspect::Capacity` beside `Amount`;
+  `machine_reading(aspect, stored, capacity)` takes both handler answers so
+  each aspect reads its own exact half.
+
+### Deliberate deviations
+
+| Upstream | Here | Why |
+|---|---|---|
+| The generator's `IEnergyStorage` stub answers capacity 0 | the facing Machine Reader reads the declared buffer capacity 32,000 exact | slice 8's recorded deviation carried over: generated FE accumulates in the declared buffer whose capacity this aspect reads |
+| The aspect is picked in the part screen with a variable card | saved `aspect_<face>` name set by the operator command; a placed part defaults to `amount` | the part screen is gap 3; a default keeps the item usable without it |
+| The reader's value is the bound aspect's typed value on the network's variable system | the capacity's exact FE is the `info` readout, and its 0..15 clamp joins the one strongest-reading channel | one integer channel per network (slice 1); per-part typed channels are gap 8 |
+| Twenty-eight Machine Reader aspects | `amount` + `capacity` | the brief's minimum; `fillratio` (double) and the operator (object) aspects need typed values, the eight energy booleans stand |
+
+### Coverage (slice 9)
+
+| family in the jar | state | where |
+|---|---|---|
+| aspect `capacity` on the Energy Battery, exact unclamped | **tested** | e2e W (`energies east=capacity:1000000` on a charged battery, cable value 15, probe 15, lamp lit) |
+| aspect `capacity` on the Coal Generator, exact | **tested** | e2e X (`energies east=capacity:32000`, cable value 15, probe 15, lamp lit) |
+| aspect `amount` still exact after reselecting it | **tested** | e2e W (`amount:1000000`) and X (`amount:32000`) after the capacity reads |
+| `/integrateddynamics aspect` capacity selection + `fillratio` refusal | **tested** | e2e W/X (`aspect capacity` accepted and reported; `fillratio` refused by name in W) |
+| recut at `7ec3f5b`, unchanged behaviour | **tested** | recut proof above (47 tests + build at the new pin before the aspect), then every leg below on the 0.2.9 bytes |
+| cable network, readers, battery, generator (slices 1–8) | **tested same run** | e2e A–G, Q/R/S, T, U/U2, V/V2, W/W2, X/X2, H–P on the 0.2.9 bytes |
+| aspects `fillratio`, the eight energy booleans, temperature/recipe/operator machine aspects | **not ported** | `fillratio` is refused by name in e2e W; typed aspects stand blocked |
+| string/list and every other typed value | **blocked(typed-value: value-types)** | unchanged; refused by name in e2e S |
+
+### Red → green (slice 9, TDD)
+
+1. **Red** (on the recut manifest, before the aspect): the new capacity tests
+   against `MachineAspect`/`machine_reading` failed forwarded with
+   `error[E0599]: no variant … Capacity` and `error[E0061]: this function takes
+   2 arguments but 3 arguments were supplied`, exit 101
+   (`sdk-test-red-forwarded.log`). **Green**: `MachineAspect::Capacity` +
+   `machine_reading(aspect, stored, capacity)`, the `ENERGY` handler's
+   `capacity()` read per side in the recompute and the `energies` line —
+   **48 tests pass forwarded** (`sdk-test-final-forwarded.log`, re-run after
+   `cargo fmt`).
+
+### In-game legs (slice 9)
+
+Launcher 0.2.109 refuses the `7ec3f5b` SDK index itself (`calls.json: unknown
+asset kind "calls"`, exit 10 — the repin execution doc §4; forwarded launcher
+build failed exit 127 then 7 first, `launcher-build-forwarded{,2}.log`, local
+0.2.109 exit 10, `launcher-build-local.log`). The modded game was therefore
+built with the pin-built launcher (`HORIZON_LAUNCHER_OVERRIDE=
+ports/_shared/bin/launcher-pinbuilt-7ec3f5b/horizon-launcher`, exit 0,
+`launcher-build-pinbuilt-local.log`; local queue at that step 5/5 running,
+18 waiting — the launcher build is the local-by-design category). Legs in
+`ports/_shared/evidence/integrateddynamics-capacityaspect/` (copies as
+`e2e-capacityaspect-*.log` in `repin-11cd443/`):
+
+| Leg | Log | Result |
+|---|---|---|
+| package leg | `e2e-default.log` | **PASS** + `EXIT:0`: A–G, Q/R/S, T, U/U2, V/V2, W (battery `capacity:1000000` exact, channel/probe 15), X (generator `capacity:32000` exact), X2, H–P — same run |
+| selftest: `SELFTEST=K` (phase W demands capacity 1000001) | `e2e-selftest-k.log` | **FAIL** `W (battery capacity exact): the exact energy capacity is 1000000, expected 1000001` + `EXIT:1` |
+| selftest: `SELFTEST=J` (phase X demands capacity 32001) | `e2e-selftest-j.log` | **FAIL** `X (generator capacity exact): the exact energy capacity is 32000, expected 32001` + `EXIT:1` |
+| control: same Nightly **without** the package (shared pair, then `GAME=$CONTROL_GAME`) | `e2e-control-local.log`, `e2e-control-launcherenv.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` (both) |
+| forwarded e2e attempts | `e2e-forwarded.log` (exit 127, relative path), `e2e-forwarded2.log` (`missing horizon-client` + `EXIT:1`), `e2e-control.log` (far-side stale resources, `fluid_state_definitions Missing`, `EXIT:3`) | the local legs above passed |
+
 ## Next slice
 
-From gap 2 (the Machine Reader aspects slice 7 deferred): the **`capacity`
-aspect** — upstream's `INTEGER_ENERGYCAPACITY` (`Aspects.java:643-647`, the
-`EnergyStorage` capacity on the part's side), refused by name since slice 7
-(e2e W) and now facing two declared buffers whose capacities are known
-exactly (the battery's 1,000,000 and the generator's 32,000). Gate first:
-re-cite the upstream aspect and the pin's per-side capacity read beside the
-`amount` read slice 7 proved, and recount the cable census (no new state:
-the aspect name is already saved per face). In-game assertion: on a cable
-facing a charged battery, `/integrateddynamics info` reports the exact
-`capacity:1000000` (unclamped) with the channel/probe clamped to 15, and
-facing the coal generator `capacity:32000`; a `SELFTEST` inversion of either
-parsed capacity fails with EXIT:1 naming the observed value, and every
-earlier leg (A–G, Q/R/S, T, U/U2, V/V2, W/W2, X/X2, H–P) green in the same
-run. Absent a surface, record `blocked(<symbol>)` and keep 0.2.8 green.
-String and list stay `blocked(typed-value: value-types)`: no carried family
-yet needs their exact read-back beyond the channel. (The remaining machines
-of gap 6 — squeezer, drying basin — wait on the menril chain, gap 5.)
+From gap 2's remaining Machine Reader energy family (after `amount` slice 7 and
+`capacity` slice 9): the **energy booleans** `isfull`/`isempty`/`isnonempty`
+(upstream `Aspects.java` `BOOLEAN_ISENERGYFULL`/`ISENERGYEMPTY`/`ISENERGYNONEMPTY`
+over the same per-side `EnergyStorage` the `amount`/`capacity` reads use) — they
+fit the one-integer channel as 15/0 exactly as the World Reader's booleans do
+(slice 2), need no new state (the aspect name is already saved per face) and no
+new pin surface (the handler's `amount()`/`capacity()` answers suffice:
+full = amount == capacity > 0, empty = amount == 0, nonempty = amount > 0).
+Gate first: re-cite the three upstream booleans and confirm no other energy
+boolean (`caninsert`/`canextract`/`isenergy` need per-side fill/drain answers
+the handler does not expose as reads — those stay refused by name). In-game
+assertion: on a cable facing an empty battery, `isempty` reads channel/probe
+15 with the exact readout naming the aspect and `isfull` reads 0 (the
+differential pair on one face); facing the full battery (1,000,000 FE)
+`isfull` reads 15 and `isempty` 0; a `SELFTEST` inversion of either parsed
+channel fails with EXIT:1 naming the observed value, and every earlier leg
+(A–G, Q/R/S, T, U/U2, V/V2, W/W2, X/X2, H–P) green in the same run. String and
+list stay `blocked(typed-value: value-types)`; `fillratio` (double) stays
+not ported with them. (The remaining machines of gap 6 — squeezer, drying
+basin — wait on the menril chain, gap 5.)
 
 ## Pin migration to `0a875da` (2026-11-21)
 
@@ -1104,7 +1219,7 @@ The engine refuses one part type attached to a block id twice ("… is attached 
 block-entity Part, so it crashed at load; the block-entity half is now `CableEntity` (registered as
 `"cable_entity"`). Fixed in 0.2.1 and proven by the in-game leg above.
 
-Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
 ## Verification
 
@@ -1157,6 +1272,15 @@ Logs: `ports/_shared/evidence/integrateddynamics/`.
 | **0.2.8 fits** | `cargo horizon-mod fits … --build f1bb66f` | exit 0, `f1bb66f  fits`, forwarded without the `HORIZON_SDK_BASE` override (with it, forwarded and scoped-local both failed exit 2 `no SDK release` — `sdk-fits-forwarded.log`, `sdk-fits-local.log`, `sdk-fits-forwarded2.log`) — `integrateddynamics-coalgenerator/sdk-fits-forwarded3.log` |
 | **0.2.8 launcher build** | `launcher-game.sh build integrateddynamics` | forwarded failed exit 10 (remote ALSA/udev dev files missing; the launcher127-10 precedent) — scoped-local for that step: `native build nightly-2026-12-06-11cd443 on 11cd443: integrateddynamics 0.2.8` (`native-11cd443-4314efd59d46`) — `integrateddynamics-coalgenerator/launcher-build-forwarded.log`, `launcher-build-local.log` |
 | **0.2.8 verify-package** | `verify-sdk-package.py integrateddynamics` | 1/1 verified, exit 0 (84776 B, 91 entries, 47 tests) — `integrateddynamics-coalgenerator/verify-package.log` |
+| **0.2.9 recut proof** | manifest pin `11cd443`→`7ec3f5b` only, unchanged sources: build + `cargo test` forwarded at the new pin | **47 passed**, 0 failed — `integrateddynamics-capacityaspect/sdk-test-recut-forwarded.log` (first forwarded build exit 1 `calls.json: unknown asset kind`, `build-recut-forwarded.log`; pin-built tool local build exit 0, `build-recut-local2.log`, before the remote tool was rebuilt) |
+| **0.2.9 tests (capacity)** | `cargo test` at `7ec3f5b` | **48 passed**, 0 failed (40 runtime + 8 support), forwarded with `BUILD_LOCAL` unset — `integrateddynamics-capacityaspect/sdk-test-final-forwarded.log` (red: forwarded `sdk-test-red-forwarded.log`, E0599/E0061 exit 101) |
+| **0.2.9 lints** | `cargo clippy --all-targets -- -D warnings` | exit 0, **0 warnings**, forwarded — `integrateddynamics-capacityaspect/sdk-clippy-forwarded.log` |
+| **0.2.9 formatting** | `cargo fmt --check` | clean, forwarded (forwarded check first failed exit 1 with diffs, `sdk-fmt-forwarded.log`; scoped-local `cargo fmt` for that exact step — local queue then 5/5 running, 9 waiting is recorded for the later test re-run, fmt itself was the logged-diff correction — then forwarded check clean, `sdk-fmt-forwarded2.log`) |
+| **0.2.9 reproducibility** | `rm -f Cargo.lock` before each build, `cmp` builds 2 vs 3 | **byte-identical** (`9a0958bc…127c7`, 85,225 B) — `integrateddynamics-capacityaspect/build1-forwarded.log`, `build2-forwarded.log`, `build3-forwarded.log` (all forwarded with the rebuilt remote tool over bare PATH after the orchestrator's remote fix; the pre-fix forwarded failure is `build-recut-forwarded.log`) |
+| **0.2.9 package check** | `cargo horizon-mod check integrateddynamics.hmod` | exit 0, forwarded: `integrateddynamics 0.2.9`, 85225 bytes, SHA-256 above — `integrateddynamics-capacityaspect/sdk-check-forwarded.log` |
+| **0.2.9 fits** | `cargo horizon-mod fits … --build f1bb66f` and `--build 7ec3f5b` | exit 0, `f1bb66f  fits` and `7ec3f5b  made for`, both forwarded — `integrateddynamics-capacityaspect/sdk-fits-forwarded.log`, `sdk-fits-pin-forwarded.log` |
+| **0.2.9 launcher build** | `launcher-game.sh build integrateddynamics` | forwarded failed exit 127 (relative path) then exit 7 (remote has no 7ec Nightly/Minecraft install); scoped-local with launcher 0.2.109 exit 10 (`calls.json: unknown asset kind "calls"` — 0.2.109 predates the asset, repin execution §4); scoped-local with the pin-built launcher (`HORIZON_LAUNCHER_OVERRIDE=launcher-pinbuilt-7ec3f5b`) exit 0 — `integrateddynamics-capacityaspect/launcher-build-forwarded.log`, `launcher-build-forwarded2.log`, `launcher-build-local.log`, `launcher-build-pinbuilt-local.log` (local queue at the pin-built step: 5/5 running, 18 waiting; launcher builds are the local-by-design category) |
+| **0.2.9 verify-package** | `verify-sdk-package.py integrateddynamics` | 1/1 verified, exit 0 (85225 B, 91 entries) — `integrateddynamics-capacityaspect/verify-package.log` (re-run after the notes edit below) |
 | **0.2.2 tests** | `cargo test` at `0a875da` | **24 passed**, 0 failed (16 runtime + 8 support) — `sdk-test.log` |
 | **0.2.2 lints** | `cargo clippy --all-targets -- -D warnings` | exit 0, **0 warnings** — `sdk-clippy.log` |
 | **0.2.2 formatting** | `cargo fmt --check` | clean — `sdk-fmt.log` |
@@ -1260,6 +1384,14 @@ item models, its two carried textures, block definition and loot table; the
 cable blockstate enum is unchanged), no `Cargo.lock` inside, built twice
 byte-identical forwarded at `11cd443`.
 
+**0.2.9 deliverable:** `ports/integrateddynamics/integrateddynamics.hmod`,
+**85,225 B**, SHA-256
+`9a0958bcfbc1774371678fe3c1ea9b5e3e261155bb0d11a046f15b049dd127c7`,
+**91 entries** (the 0.2.8 trees at the recut `7ec3f5b` pin plus the Machine
+Reader `capacity` aspect in `src/runtime.rs`/`src/support.rs`; no content
+files change), no `Cargo.lock` inside, built byte-identical forwarded at
+`7ec3f5b`.
+
 ### The in-game ladder
 
 `ports/tools/launcher-game.sh build integrateddynamics` (Nightly `0a875da`,
@@ -1352,6 +1484,22 @@ updated to its sha):
 | control: the same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
 | forwarded e2e attempt (scoped-local followed, launcher env) | `integrateddynamics-coalgenerator/e2e-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
 
+Fresh legs on the 0.2.9 bytes (`7ec3f5b` pin-built-launcher game, logs in
+`integrateddynamics-capacityaspect/`, copies as `e2e-capacityaspect-*.log` in
+`repin-11cd443/`; the forwarded-pull hazard protocol held — backups before
+every forwarded pull, `restore-hazard.sh` + hash-check + both gates after
+each, and the canonical `sdk-test.log` now carries this slice's 48-test
+forwarded log with `backup-sdk-test.log` and `baseline-hashes.txt` updated
+to its sha):
+
+| Leg | Log | Result |
+|---|---|---|
+| package leg | `e2e-default.log` | **PASS** + `EXIT:0`: A–G (redstone), Q–S (typed store), T (long), U (inventory), V (fluid), W (energy battery + `capacity:1000000` exact with channel/probe 15, amount exact after reselect, `fillratio` refused), X (coal generator + `capacity:32000` exact, amount exact after reselect), X2, H–P (World Reader six aspects) — same run |
+| selftest: `SELFTEST=K` (phase W demands capacity 1000001) | `e2e-selftest-k.log` | **FAIL** `W (battery capacity exact): the exact energy capacity is 1000000, expected 1000001` + `EXIT:1` |
+| selftest: `SELFTEST=J` (phase X demands capacity 32001) | `e2e-selftest-j.log` | **FAIL** `X (generator capacity exact): the exact energy capacity is 32000, expected 32001` + `EXIT:1` |
+| control: same Nightly **without** the package (shared pair local, and `GAME=$CONTROL_GAME`) | `e2e-control-local.log`, `e2e-control-launcherenv.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` (both) |
+| forwarded e2e attempts | `e2e-forwarded.log`, `e2e-forwarded2.log`, `e2e-control.log` | exit 127 (relative path), then `missing horizon-client` + `EXIT:1`, then far-side stale resources `EXIT:3` — the local legs above passed |
+
 Harness facts this leg taught (kept for the next slice):
 
 - `ctl messages` lists chat **newest first**; `grep -m1`/`head -1` is the reply
@@ -1420,7 +1568,19 @@ chunk, the multipart renderer, per-face channels). Recorded for this migration a
 
 ## Changelog for the resubmission
 
-> Version 0.2.8 adds slice 8, the Coal Generator: a new machine block that
+> Version 0.2.9 recuts the package at Horizon `7ec3f5b` (launcher 0.2.109) and
+> adds slice 9, the Machine Reader `capacity` aspect (upstream
+> `INTEGER_ENERGYCAPACITY`, refused by name since 0.2.7): facing a charged
+> Energy Battery the info readout reports the exact declared capacity
+> `capacity:1000000` unclamped while the channel and a writer's probe clamp
+> to 15, and facing the Coal Generator it reports exact `capacity:32000`;
+> reselecting `amount` reads the exact stored FE again on both faces
+> (`amount:1000000`, `amount:32000`). The `fillratio` double aspect and the
+> remaining machine aspects stand. Proven in game on the 0.2.9 bytes in the
+> same run as every earlier leg (game built with the pin-built launcher
+> while launcher 0.2.109 refuses the new SDK index); SELFTEST=K and
+> SELFTEST=J invert the two parsed capacities and fail naming the observed
+> values. Version 0.2.8 adds slice 8, the Coal Generator: a new machine block that
 > burns coal at upstream's rate (20 FE per tick after a one-tick load, 1600
 > ticks per coal) into a declared energy buffer of exactly one coal's
 > generation (32000 FE), which a facing Machine Reader reads through the
