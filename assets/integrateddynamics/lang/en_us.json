@@ -7,5 +7,6 @@
   "item.integrateddynamics.part_inventory_reader": "Inventory Reader",
   "block.integrateddynamics.variablestore": "Variable Store",
   "item.integrateddynamics.variable": "Variable Card",
-  "itemGroup.integrateddynamics.integrateddynamics": "Integrated Dynamics"
+  "itemGroup.integrateddynamics.integrateddynamics": "Integrated Dynamics",
+  "item.integrateddynamics.part_fluid_reader": "Fluid Reader"
 }

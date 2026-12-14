@@ -18,17 +18,17 @@ use std::sync::Mutex;
 
 use mod_api::{
     BlockChangedEvent, BlockEntityEvent, BlockEntityTickEvent, BlockKey, BlockSignalEvent,
-    BlockState, Command, CommandArgumentValue, CommandInvocation, Compound, Direction, Flow, Host,
-    HostTransaction, ITEMS, InteractionResult, IsSignalSourceEvent, ItemPlace, ItemResource,
-    LevelHost, LevelRef, LevelSide, LightLayer, NeighbourUpdate, RegisterCommandsEvent,
-    RunModCommandEvent, ServerHost, Tag, Text, UseItemOnEvent,
+    BlockState, Command, CommandArgumentValue, CommandInvocation, Compound, Direction, FLUIDS,
+    Flow, Host, HostTransaction, ITEMS, InteractionResult, IsSignalSourceEvent, ItemPlace,
+    ItemResource, LevelHost, LevelRef, LevelSide, LightLayer, NeighbourUpdate,
+    RegisterCommandsEvent, RunModCommandEvent, ServerHost, Tag, Text, UseItemOnEvent,
 };
 
 use crate::runtime::{
-    FACE_COUNT, FACE_NAMES, InventoryAspect, Part, PartSlots, Pos, TypedValue, WorldAspect,
-    WorldView, channel_value, collect_network, face_of_normal, inventory_reading,
-    inventory_redstone_level, is_signal_source, neighbours, signal_for_face, status_for,
-    world_reading,
+    FACE_COUNT, FACE_NAMES, FluidAspect, InventoryAspect, Part, PartSlots, Pos, TypedValue,
+    WorldAspect, WorldView, channel_value, collect_network, face_of_normal, fluid_reading,
+    fluid_redstone_level, inventory_reading, inventory_redstone_level, is_signal_source,
+    neighbours, signal_for_face, status_for, world_reading,
 };
 use crate::{CABLE, CARD, STORE};
 
@@ -376,6 +376,44 @@ fn inventory_counts(
         .collect()
 }
 
+/// The aspect of the Fluid Reader on `face` of the cable at `pos`: the saved
+/// `aspect_<face>` name, or [`FluidAspect::Amount`] when a part was placed
+/// without one (the part screen is a gap) or an unknown name was saved.
+fn fluid_aspect(host: &dyn Host, level: LevelRef, pos: Pos, face: usize) -> FluidAspect {
+    let Some(entity) = host.block_entity(level, pos) else {
+        return FluidAspect::Amount;
+    };
+    let data = Tag::Compound(entity.data(host).unwrap_or_default());
+    match data.get(&aspect_tag(face)) {
+        Some(Tag::String(name)) => {
+            FluidAspect::from_name(&name.to_string_lossy()).unwrap_or(FluidAspect::Amount)
+        }
+        _ => FluidAspect::Amount,
+    }
+}
+
+/// The per-tank amounts of the tank at `target`, reached through `side` (the
+/// target's face toward the cable): upstream's fluid aspects read the
+/// `Capabilities.FluidHandler.BLOCK` of the target block on the part's side,
+/// and the pin answers the same tanks through its `FLUIDS` capability handler
+/// for the block (a mod block's tanks by side, a cauldron's one tank by
+/// position - water in thirds of a bucket). An absent tank contributes no
+/// amount, so the reading is 0, as upstream's empty handler reads.
+fn fluid_amounts(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    target: Pos,
+    side: Direction,
+) -> Vec<u32> {
+    let Some(handler) = level.capability(&mut *host, &FLUIDS, target, Some(side)) else {
+        return Vec::new();
+    };
+    let size = handler.size(&mut *host);
+    (0..size)
+        .map(|tank| handler.amount(&mut *host, tank))
+        .collect()
+}
+
 /// A placed cable gets a block entity for its channel value
 /// (`EntityBlock.newBlockEntity`).
 pub(crate) fn on_block_entity(
@@ -540,6 +578,20 @@ pub(crate) fn on_level_tick_post(host: &mut dyn ServerHost, level: LevelRef) {
                         aspect, &counts,
                     ))));
                 }
+                // A fluid reader samples the tank on its own face through that
+                // block's side toward the cable, as upstream's fluid aspects
+                // read the target's fluid handler on the part's side. The
+                // exact amount feeds only the channel here (clamped 0..15);
+                // the `info` readout reports it exact.
+                for face in parts.fluid_reader_faces() {
+                    let target = neighbours(pos)[face];
+                    let aspect = fluid_aspect(&*host, level, pos, face);
+                    let side = Direction::ALL[face].opposite();
+                    let amounts = fluid_amounts(&mut *host, level, target, side);
+                    readings.push(i32::from(fluid_redstone_level(fluid_reading(
+                        aspect, &amounts,
+                    ))));
+                }
             }
             (network, readings)
         };
@@ -550,9 +602,6 @@ pub(crate) fn on_level_tick_post(host: &mut dyn ServerHost, level: LevelRef) {
                 continue;
             };
             let changed = set_value(host, level, pos, value);
-            // `set_block_property` is a no-op when the property already holds the
-            // value, so the status needs no read of its own.
-            show_status(host, pos, parts, value);
             with_state(|state| state.values.insert((dimension, pos), value));
             // A changed answer notifies the neighbours; while the cable emits,
             // it re-notifies each tick so a consumer that missed the change
@@ -630,12 +679,6 @@ fn set_value(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, value: u8) ->
     entity.merge_data(host, entries).unwrap_or(false)
 }
 
-/// Show the network's part status on a cable (the writer model's
-/// active/inactive texture).
-fn show_status(host: &mut dyn ServerHost, pos: Pos, parts: PartSlots, value: u8) {
-    let _ = host.set_block_property(pos, "status", status_for(parts, value).name());
-}
-
 /// `block_signal`: a writer face answers the cable's channel value as a weak
 /// signal; every other face answers 0. No strong (direct) output, as upstream's
 /// writer aspect defaults to `direct = false`.
@@ -677,6 +720,7 @@ pub(crate) fn on_use_item_on(
         crate::WRITER => Part::Writer,
         crate::WORLD_READER => Part::WorldReader,
         crate::INVENTORY_READER => Part::InventoryReader,
+        crate::FLUID_READER => Part::FluidReader,
         _ => return None,
     };
     let face = face_of_normal(click.hit.face)?;
@@ -827,6 +871,13 @@ pub(crate) fn on_run_mod_command(
                     &format!("Logic Cable at {x},{y},{z}: inventories {inventories}"),
                 );
             }
+            let fluids = fluids_line(&mut *host, level, pos, parts);
+            if !fluids.is_empty() {
+                reply(
+                    host,
+                    &format!("Logic Cable at {x},{y},{z}: fluids {fluids}"),
+                );
+            }
         }
         "part" => {
             let Some(face) = word(invocation, "face")
@@ -841,7 +892,7 @@ pub(crate) fn on_run_mod_command(
             let Some(part) = word(invocation, "part").and_then(Part::from_name) else {
                 reply(
                     host,
-                    "Integrated Dynamics: unknown part (none|reader|writer|world_reader|inventory_reader)",
+                    "Integrated Dynamics: unknown part (none|reader|writer|world_reader|inventory_reader|fluid_reader)",
                 );
                 return Flow::Cancel;
             };
@@ -901,10 +952,55 @@ pub(crate) fn on_run_mod_command(
                 );
                 return Flow::Cancel;
             };
-            // An Inventory Reader's aspect names are its own (`count`); selecting
+            // A Fluid Reader's aspect names are its own (`amount`); selecting
             // one goes through the same operator-only harness path as the World
             // Reader's, and an unknown name is refused by name.
             let face_parts = parts_at(host, level, pos);
+            if face_parts.is_some_and(|parts| parts.get(face) == Some(Part::FluidReader)) {
+                let Some(aspect) = word(invocation, "aspect").and_then(FluidAspect::from_name)
+                else {
+                    let names: Vec<&str> = FluidAspect::ALL
+                        .iter()
+                        .map(|aspect| aspect.name())
+                        .collect();
+                    reply(
+                        host,
+                        &format!("Integrated Dynamics: unknown aspect ({})", names.join("|")),
+                    );
+                    return Flow::Cancel;
+                };
+                if event.source.permission().level() < 2 {
+                    reply(
+                        host,
+                        "Integrated Dynamics: /integrateddynamics aspect needs operator permission.",
+                    );
+                    return Flow::Cancel;
+                }
+                if dimension != host.dimension() {
+                    reply(
+                        host,
+                        "Integrated Dynamics: run this command in the cable's dimension.",
+                    );
+                    return Flow::Cancel;
+                }
+                let [x, y, z] = pos;
+                if set_aspect(host, level, pos, face, aspect.name()) {
+                    reply(
+                        host,
+                        &format!(
+                            "Fluid Reader at {x},{y},{z} ({}): aspect {}",
+                            FACE_NAMES[face],
+                            aspect.name()
+                        ),
+                    );
+                } else {
+                    reply(host, "Integrated Dynamics: the aspect could not be set.");
+                }
+                return Flow::Cancel;
+            }
+            // An Inventory Reader's aspect names are its own (`count`); selecting
+            // one goes through the same operator-only harness path as the World
+            // Reader's, and an unknown name is refused by name.
             if face_parts.is_some_and(|parts| parts.get(face) == Some(Part::InventoryReader)) {
                 let Some(aspect) = word(invocation, "aspect").and_then(InventoryAspect::from_name)
                 else {
@@ -1128,7 +1224,18 @@ fn aspects_line(host: &dyn Host, level: LevelRef, pos: Pos, parts: PartSlots) ->
             inventory_aspect(host, level, pos, face).name()
         )
     });
-    world.chain(inventory).collect::<Vec<_>>().join(",")
+    let fluid = parts.fluid_reader_faces().map(|face| {
+        format!(
+            "{}={}",
+            FACE_NAMES[face],
+            fluid_aspect(host, level, pos, face).name()
+        )
+    });
+    world
+        .chain(inventory)
+        .chain(fluid)
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// The Inventory Readers' exact readings on a cable as `west=count:25` (the
@@ -1152,6 +1259,28 @@ fn inventories_line(
                 FACE_NAMES[face],
                 aspect.name(),
                 inventory_reading(aspect, &counts)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The Fluid Readers' exact readings on a cable as `east=amount:1000` (the
+/// aspect name and its exact, unclamped millibuckets — the channel value above
+/// is the same reading clamped to 0..15); empty when the cable has none.
+fn fluids_line(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, parts: PartSlots) -> String {
+    parts
+        .fluid_reader_faces()
+        .map(|face| {
+            let target = neighbours(pos)[face];
+            let side = Direction::ALL[face].opposite();
+            let aspect = fluid_aspect(&*host, level, pos, face);
+            let amounts = fluid_amounts(&mut *host, level, target, side);
+            format!(
+                "{}={}:{}",
+                FACE_NAMES[face],
+                aspect.name(),
+                fluid_reading(aspect, &amounts)
             )
         })
         .collect::<Vec<_>>()

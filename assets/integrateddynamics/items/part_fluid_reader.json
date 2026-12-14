@@ -1,0 +1,6 @@
+{
+  "model": {
+    "model": "integrateddynamics:item/part_fluid_reader",
+    "type": "minecraft:model"
+  }
+}

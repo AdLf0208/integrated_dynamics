@@ -37,6 +37,9 @@ pub enum Part {
     /// An Inventory Reader: samples the item count of the container on its
     /// face into the channel.
     InventoryReader,
+    /// A Fluid Reader: samples the fluid amount of the tank on its face into
+    /// the channel.
+    FluidReader,
 }
 
 impl Part {
@@ -48,6 +51,7 @@ impl Part {
             "writer" => Some(Part::Writer),
             "world_reader" => Some(Part::WorldReader),
             "inventory_reader" => Some(Part::InventoryReader),
+            "fluid_reader" => Some(Part::FluidReader),
             _ => None,
         }
     }
@@ -60,6 +64,7 @@ impl Part {
             Part::Writer => "writer",
             Part::WorldReader => "world_reader",
             Part::InventoryReader => "inventory_reader",
+            Part::FluidReader => "fluid_reader",
         }
     }
 }
@@ -137,6 +142,15 @@ impl PartSlots {
             .iter()
             .enumerate()
             .filter(|(_, part)| **part == Part::InventoryReader)
+            .map(|(face, _)| face)
+    }
+
+    /// The faces carrying a fluid reader, in face order.
+    pub fn fluid_reader_faces(&self) -> impl Iterator<Item = usize> {
+        self.0
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| **part == Part::FluidReader)
             .map(|(face, _)| face)
     }
 
@@ -299,6 +313,57 @@ pub fn inventory_reading(aspect: InventoryAspect, slot_counts: &[u32]) -> u64 {
 /// through vanilla's signal (the exact count stays the readout).
 pub fn inventory_redstone_level(count: u64) -> u8 {
     count.min(15) as u8
+}
+
+/// A Fluid Reader aspect: the part of upstream's `Aspects.Read.Fluid` this
+/// slice carries. Upstream registers fourteen aspects; only the integer ones
+/// (`amount`, `totalamount`, `capacity`, `totalcapacity`, `tanks`) fit the
+/// network's one-integer channel exact, and this slice carries the brief's
+/// minimum, `amount` - the activatable tank's amount at upstream's default
+/// tank id 0. The booleans would map as 15/0 like the World Reader's;
+/// `fillratio` (double), the lists and the fluid-stack/block objects need
+/// typed values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FluidAspect {
+    /// `read.integer.fluid.amount`: the amount in tank 0 of the tank on the
+    /// part's face (0 for an empty or absent tank).
+    Amount,
+}
+
+impl FluidAspect {
+    /// Every aspect this slice carries, in the order `info` lists them.
+    pub const ALL: [FluidAspect; 1] = [FluidAspect::Amount];
+
+    /// The aspect a saved aspect name selects; `None` for a name this slice does
+    /// not carry (including `none`, a face that never had one chosen).
+    pub fn from_name(name: &str) -> Option<FluidAspect> {
+        match name {
+            "amount" => Some(FluidAspect::Amount),
+            _ => None,
+        }
+    }
+
+    /// The saved name of this aspect (the cable's `aspect_<face>` value).
+    pub fn name(self) -> &'static str {
+        match self {
+            FluidAspect::Amount => "amount",
+        }
+    }
+}
+
+/// The exact reading a Fluid Reader aspect takes from the per-tank amounts of
+/// the tank on its face (in tank order, upstream's default tank id 0 first).
+pub fn fluid_reading(aspect: FluidAspect, tank_amounts: &[u32]) -> u64 {
+    match aspect {
+        FluidAspect::Amount => u64::from(tank_amounts.first().copied().unwrap_or(0)),
+    }
+}
+
+/// The redstone level an exact fluid reading gives a cable network: the
+/// amount clamped to 0..15, as upstream's integer-to-redstone conversion reads
+/// through vanilla's signal (the exact amount stays the readout).
+pub fn fluid_redstone_level(amount: u64) -> u8 {
+    amount.min(15) as u8
 }
 
 /// One typed value held by a Variable Store: the minimum of upstream's typed
@@ -843,6 +908,69 @@ mod tests {
         assert_eq!(InventoryAspect::from_name("empty"), None);
         assert_eq!(InventoryAspect::from_name("fillratio"), None);
         assert_eq!(InventoryAspect::from_name("none"), None);
+    }
+
+    #[test]
+    fn a_fluid_reader_is_a_known_part() {
+        // Upstream's `PartTypeFluidReader` is placed like any other part item; the cable's
+        // state table must name it, or `/setblock` and the item click cannot place one.
+        assert!(
+            Part::from_name("fluid_reader").is_some(),
+            "the cable's state must accept a fluid reader"
+        );
+        assert_eq!(
+            Part::from_name("fluid_reader").map(Part::name),
+            Some("fluid_reader")
+        );
+    }
+
+    #[test]
+    fn a_fluid_reader_keeps_its_cable_active_and_lists_its_face() {
+        // `status_for` counts any carried part; a fluid reader is a part too, and the
+        // recompute must find only its own faces (never sampling them as redstone/world).
+        let parts = PartSlots::new()
+            .with(2, Part::FluidReader)
+            .with(3, Part::Reader)
+            .with(5, Part::FluidReader);
+        assert_eq!(
+            status_for(PartSlots::new().with(2, Part::FluidReader), 12),
+            Status::Active,
+            "a cable carrying only a fluid reader still has a part"
+        );
+        assert_eq!(parts.fluid_reader_faces().collect::<Vec<_>>(), vec![2, 5]);
+        assert_eq!(parts.reader_faces().collect::<Vec<_>>(), vec![3]);
+        assert!(parts.has_part());
+    }
+
+    #[test]
+    fn the_amount_aspect_round_trips_its_name() {
+        // Slice 6 carries upstream's INTEGER_AMOUNT (`Aspects.Read.Fluid`, the activatable
+        // tank-0 amount, default tankid 0); every other fluid aspect does not parse here.
+        assert_eq!(FluidAspect::ALL, [FluidAspect::Amount]);
+        assert_eq!(FluidAspect::from_name("amount"), Some(FluidAspect::Amount));
+        assert_eq!(FluidAspect::Amount.name(), "amount");
+        assert_eq!(FluidAspect::from_name("totalamount"), None);
+        assert_eq!(FluidAspect::from_name("capacity"), None);
+        assert_eq!(FluidAspect::from_name("tanks"), None);
+        assert_eq!(FluidAspect::from_name("fillratio"), None);
+        assert_eq!(FluidAspect::from_name("none"), None);
+    }
+
+    #[test]
+    fn a_fluid_amount_is_exact_and_clamps_to_the_channel() {
+        // Upstream's amount aspect reads the (default tank 0) tank's amount, 0 for an empty
+        // or absent tank; the exact millibuckets stay the readout, and only the redstone
+        // level a cable network/work writer sees clamps to 0..15.
+        assert_eq!(fluid_reading(FluidAspect::Amount, &[]), 0);
+        assert_eq!(fluid_reading(FluidAspect::Amount, &[0]), 0);
+        assert_eq!(fluid_reading(FluidAspect::Amount, &[7]), 7);
+        assert_eq!(fluid_reading(FluidAspect::Amount, &[333, 1000]), 333);
+        assert_eq!(fluid_redstone_level(0), 0);
+        assert_eq!(fluid_redstone_level(7), 7);
+        assert_eq!(fluid_redstone_level(15), 15);
+        assert_eq!(fluid_redstone_level(333), 15);
+        assert_eq!(fluid_redstone_level(1000), 15);
+        assert_eq!(fluid_redstone_level(u64::MAX), 15);
     }
 
     #[test]

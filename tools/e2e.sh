@@ -54,6 +54,13 @@
 #     exact 25 with the channel/probe clamped to 15, an empty chest reads 0
 #     (the differential); right-clicking a cable face with the Inventory
 #     Reader item places it; an uncarried inventory aspect is refused.
+#  V  a Fluid Reader facing a water cauldron reads its exact amount
+#     (`fluids east=amount:N` millibuckets, unclamped) into the cable channel
+#     (clamped 0..15): an empty cauldron reads 0 (the differential), level 1
+#     reads 333 exact with the channel/probe clamped to 15, level 3 reads
+#     1000 exact with the channel/probe clamped to 15; right-clicking a cable
+#     face with the Fluid Reader item places it; the `amount` aspect is
+#     selected and an uncarried fluid aspect (`totalamount`) is refused.
 #
 # SELFTEST=1 flips phase H's expected light level (the World Reader gives 15, the
 # run demands 14): the new family's assertion must FAIL. SELFTEST=A does the same
@@ -62,7 +69,9 @@
 # SELFTEST=L flips phase T's expected long (the store holds 3000000000, the run
 # demands 2999999999): the long family's assertion must FAIL. SELFTEST=I flips
 # phase U's expected count (the chest holds 7, the run demands 8): the
-# inventory family's assertion must FAIL.
+# inventory family's assertion must FAIL. SELFTEST=F flips phase V's expected
+# amount (the cauldron holds 333, the run demands 334): the fluid family's
+# assertion must FAIL.
 set -Eeuo pipefail
 export LC_ALL=C
 [ -z "${ID_DEBUG:-}" ] || set -x
@@ -91,12 +100,14 @@ EXPECT_WORLD_LIGHT=${EXPECT_WORLD_LIGHT:-15}
 EXPECT_TYPED=${EXPECT_TYPED:-7}
 EXPECT_LONG=${EXPECT_LONG:-3000000000}
 EXPECT_INV=${EXPECT_INV:-7}
+EXPECT_FLUID=${EXPECT_FLUID:-333}
 case "$SELFTEST" in
     1) EXPECT_WORLD_LIGHT=14 ;;   # the World Reader reads 15; H must fail
     A|a) EXPECT_A=14 ;;           # the Redstone Reader reads 15; A must fail
     T|t) EXPECT_TYPED=8 ;;        # the Variable Store holds 7; Q must fail
     L|l) EXPECT_LONG=2999999999 ;; # the Variable Store holds 3000000000; T must fail
     I|i) EXPECT_INV=8 ;;          # the chest holds 7 items; U must fail
+    F|f) EXPECT_FLUID=334 ;;      # the cauldron holds 333 mB; V must fail
 esac
 
 [ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL (run launcher-game.sh env <mod>)" >&2; exit 1; }
@@ -290,6 +301,23 @@ chest_fill() { # chest_fill SLOT ITEM COUNT
 chest_clear() { # chest_clear SLOT
     ctl command "execute in minecraft:the_end run item replace block $XI $YI $ZI container.$1 with minecraft:air" >/dev/null
     ctl wait 8 >/dev/null
+}
+
+# Fluid-local helpers (slice 6): the cauldron the Fluid Reader faces, in the
+# End at XF/YF/ZF; its reader cable is one west of it.
+XF=$((X0 + 10))
+YF=$Y
+ZF=-10
+flu_exact() { # parse the exact amount (`east=amount:1000`) from the newest fluids line
+    local line
+    line=$(newest 'fluids ')
+    FLU_AMOUNT=$(sed -n 's/.*east=amount:\([0-9][0-9]*\).*/\1/p' <<<"${line:-}")
+    echo "  ${line:-no fluids reply}" >&2
+    [ -n "$FLU_AMOUNT" ] || fail "the fluids readout did not parse: ${line:-no reply}"
+}
+
+expect_flu() { # expect_flu EXPECTED LABEL
+    [ "$FLU_AMOUNT" = "$1" ] || fail "$2: the exact fluid amount is $FLU_AMOUNT, expected $1"
 }
 
 expect_value() { # expect_value VALUE STATUS LABEL
@@ -651,6 +679,90 @@ run() {
         *) fail "the right click did not place the inventory reader on the west face: ${inv_parts:-no reply}" ;;
     esac
 
+    echo "== V: a Fluid Reader reads a water cauldron's exact amount (channel clamped) =="
+    set_block $((XF - 3)) $YF $ZF "minecraft:redstone_lamp"
+    set_block $((XF - 2)) $YF $ZF "integrateddynamics:cable[part_west=writer]"
+    set_block $((XF - 1)) $YF $ZF "integrateddynamics:cable[part_east=fluid_reader]"
+    set_block "$XF" $YF $ZF "minecraft:cauldron"
+    ctl wait 10 >/dev/null
+    info $((XF - 1)) $YF $ZF
+    expect_value 0 inactive "V (empty cauldron channel)"
+    flu_exact
+    expect_flu 0 "V (empty cauldron differential)"
+    probe $((XF - 3)) $YF $ZF
+    [ "$PROBE_VALUE" = "0" ] || fail "V: the probe at the lamp reads $PROBE_VALUE, expected 0"
+    lamp_dark $((XF - 3)) $YF $ZF "V (empty cauldron)"
+    local flu_aspects
+    flu_aspects=$(newest 'aspects ')
+    echo "  ${flu_aspects:-no aspects line}" >&2
+    case "$flu_aspects" in
+        *east=amount*) ;;
+        *) fail "V: the info aspects line does not report east=amount: ${flu_aspects:-no reply}" ;;
+    esac
+    set_block "$XF" $YF $ZF "minecraft:water_cauldron[level=1]"
+    ctl wait 10 >/dev/null
+    info $((XF - 1)) $YF $ZF
+    expect_value 15 active "V (333 mB clamped channel)"
+    flu_exact
+    expect_flu "$EXPECT_FLUID" "V (level 1 exact)"
+    probe $((XF - 3)) $YF $ZF
+    [ "$PROBE_VALUE" = "15" ] || fail "V: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XF - 3)) $YF $ZF "V (level 1)"
+    set_block "$XF" $YF $ZF "minecraft:water_cauldron[level=3]"
+    ctl wait 10 >/dev/null
+    info $((XF - 1)) $YF $ZF
+    expect_value 15 active "V (1000 mB clamped channel)"
+    flu_exact
+    expect_flu 1000 "V (level 3 exact)"
+    probe $((XF - 3)) $YF $ZF
+    [ "$PROBE_VALUE" = "15" ] || fail "V: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XF - 3)) $YF $ZF "V (level 3)"
+    set_block "$XF" $YF $ZF "minecraft:cauldron"
+    ctl wait 10 >/dev/null
+    info $((XF - 1)) $YF $ZF
+    expect_value 0 inactive "V (emptied cauldron channel)"
+    flu_exact
+    expect_flu 0 "V (emptied cauldron exact)"
+    lamp_dark $((XF - 3)) $YF $ZF "V (emptied cauldron)"
+    say "integrateddynamics aspect $((XF - 1)) $YF $ZF east amount"
+    ctl wait 8 >/dev/null
+    local flu_reply
+    flu_reply=$(newest '\): aspect ')
+    echo "  ${flu_reply:-no aspect reply}" >&2
+    case "$flu_reply" in
+        *"aspect amount"*) ;;
+        *) fail "V: the aspect command did not report amount: ${flu_reply:-no reply}" ;;
+    esac
+    say "integrateddynamics aspect $((XF - 1)) $YF $ZF east totalamount"
+    ctl wait 12 >/dev/null
+    local flu_refusal
+    flu_refusal=$(newest 'unknown aspect')
+    case "$flu_refusal" in
+        *unknown\ aspect*) echo "  $flu_refusal" >&2 ;;
+        *) fail "V: an uncarried fluid aspect was not refused: ${flu_refusal:-no reply}" ;;
+    esac
+    echo "== V2: right-clicking a cable face with the Fluid Reader item places it =="
+    set_block $((XF - 1)) $((Y + 1)) -12 "integrateddynamics:cable"
+    ctl command "item replace entity @s hotbar.0 with integrateddynamics:part_fluid_reader 2" >/dev/null
+    ctl select 1 >/dev/null
+    ctl wait 4 >/dev/null
+    ctl command "execute in minecraft:the_end run tp @s $((XF - 2)).5 $Y -11.5" >/dev/null
+    ctl wait 8 >/dev/null
+    aim=$(ctl look-at-block $((XF - 1)) $((Y + 1)) -12 west 2>&1) \
+        || fail "cannot aim at the third cable's west face: $(tr -d '\n' <<<"$aim" | cut -c1-300)"
+    reply=$(ctl interact $((XF - 1)) $((Y + 1)) -12 west 2>&1) \
+        || fail "ctl interact on the third cable's west face failed: $(tr -d '\n' <<<"$reply" | cut -c1-300)"
+    ctl wait 8 >/dev/null
+    say "integrateddynamics info $((XF - 1)) $((Y + 1)) -12"
+    ctl wait 12 >/dev/null
+    local flu_parts
+    flu_parts=$(newest 'parts ')
+    echo "  $flu_parts" >&2
+    case "$flu_parts" in
+        *west=fluid_reader*) ;;
+        *) fail "the right click did not place the fluid reader on the west face: ${flu_parts:-no reply}" ;;
+    esac
+
     echo "== slice 2: the World Reader, in a roofed Overworld chamber =="
     world_arena
     world_scene
@@ -776,4 +888,4 @@ run() {
 launch
 run
 
-echo "PASS: a Redstone Reader and a World Reader fed a Logic Cable network and a Redstone Writer emitted the strongest reading; a Redstone Reader fed a cable network lit a lamp at level ${EXPECT_A}; the World Reader read light ${EXPECT_WORLD_LIGHT}, rain/clear/thunder, day and night, a placed world-reader item and its default aspect, and the two refusals; a Variable Card in a Variable Store held integer:$EXPECT_TYPED exact through the cable network (probe $EXPECT_TYPED), integer 42 exact with the channel clamped to 15, boolean true/false exact, a negative integer exact, the two typed refusals, and long:$EXPECT_LONG exact with the channel clamped to 15 (probe 15), i64-max long exact, a negative long exact with channel 0, and an overflowing long refused with the stored value unchanged; an Inventory Reader counted a chest exact (empty 0, ${EXPECT_INV} items at the cable and probe, 25 items exact with the channel clamped to 15, cleared 0), placed by right-click, with its aspect selected and an uncarried aspect refused"
+echo "PASS: a Redstone Reader and a World Reader fed a Logic Cable network and a Redstone Writer emitted the strongest reading; a Redstone Reader fed a cable network lit a lamp at level ${EXPECT_A}; the World Reader read light ${EXPECT_WORLD_LIGHT}, rain/clear/thunder, day and night, a placed world-reader item and its default aspect, and the two refusals; a Variable Card in a Variable Store held integer:$EXPECT_TYPED exact through the cable network (probe $EXPECT_TYPED), integer 42 exact with the channel clamped to 15, boolean true/false exact, a negative integer exact, the two typed refusals, and long:$EXPECT_LONG exact with the channel clamped to 15 (probe 15), i64-max long exact, a negative long exact with channel 0, and an overflowing long refused with the stored value unchanged; an Inventory Reader counted a chest exact (empty 0, ${EXPECT_INV} items at the cable and probe, 25 items exact with the channel clamped to 15, cleared 0), placed by right-click, with its aspect selected and an uncarried aspect refused; a Fluid Reader read a water cauldron exact (empty 0, ${EXPECT_FLUID} mB at level 1 and 1000 mB at level 3 with the channel/probe clamped to 15, emptied 0), placed by right-click, with its aspect selected and an uncarried aspect refused"

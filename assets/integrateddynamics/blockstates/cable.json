@@ -34,22 +34,20 @@
     },
     {
       "apply": {
-        "model": "integrateddynamics:block/part_redstone_writer_inactive",
+        "model": "integrateddynamics:block/part_fluid_reader",
         "x": 270
       },
       "when": {
-        "part_down": "writer",
-        "status": "inactive"
+        "part_down": "fluid_reader"
       }
     },
     {
       "apply": {
-        "model": "integrateddynamics:block/part_redstone_writer_active",
+        "model": "integrateddynamics:block/part_redstone_writer_inactive",
         "x": 270
       },
       "when": {
-        "part_down": "writer",
-        "status": "active"
+        "part_down": "writer"
       }
     },
     {
@@ -81,22 +79,20 @@
     },
     {
       "apply": {
-        "model": "integrateddynamics:block/part_redstone_writer_inactive",
+        "model": "integrateddynamics:block/part_fluid_reader",
         "x": 90
       },
       "when": {
-        "part_up": "writer",
-        "status": "inactive"
+        "part_up": "fluid_reader"
       }
     },
     {
       "apply": {
-        "model": "integrateddynamics:block/part_redstone_writer_active",
+        "model": "integrateddynamics:block/part_redstone_writer_inactive",
         "x": 90
       },
       "when": {
-        "part_up": "writer",
-        "status": "active"
+        "part_up": "writer"
       }
     },
     {
@@ -128,22 +124,20 @@
     },
     {
       "apply": {
-        "model": "integrateddynamics:block/part_redstone_writer_inactive",
+        "model": "integrateddynamics:block/part_fluid_reader",
         "y": 180
       },
       "when": {
-        "part_north": "writer",
-        "status": "inactive"
+        "part_north": "fluid_reader"
       }
     },
     {
       "apply": {
-        "model": "integrateddynamics:block/part_redstone_writer_active",
+        "model": "integrateddynamics:block/part_redstone_writer_inactive",
         "y": 180
       },
       "when": {
-        "part_north": "writer",
-        "status": "active"
+        "part_north": "writer"
       }
     },
     {
@@ -172,20 +166,18 @@
     },
     {
       "apply": {
-        "model": "integrateddynamics:block/part_redstone_writer_inactive"
+        "model": "integrateddynamics:block/part_fluid_reader"
       },
       "when": {
-        "part_south": "writer",
-        "status": "inactive"
+        "part_south": "fluid_reader"
       }
     },
     {
       "apply": {
-        "model": "integrateddynamics:block/part_redstone_writer_active"
+        "model": "integrateddynamics:block/part_redstone_writer_inactive"
       },
       "when": {
-        "part_south": "writer",
-        "status": "active"
+        "part_south": "writer"
       }
     },
     {
@@ -217,22 +209,20 @@
     },
     {
       "apply": {
-        "model": "integrateddynamics:block/part_redstone_writer_inactive",
+        "model": "integrateddynamics:block/part_fluid_reader",
         "y": 90
       },
       "when": {
-        "part_west": "writer",
-        "status": "inactive"
+        "part_west": "fluid_reader"
       }
     },
     {
       "apply": {
-        "model": "integrateddynamics:block/part_redstone_writer_active",
+        "model": "integrateddynamics:block/part_redstone_writer_inactive",
         "y": 90
       },
       "when": {
-        "part_west": "writer",
-        "status": "active"
+        "part_west": "writer"
       }
     },
     {
@@ -264,22 +254,20 @@
     },
     {
       "apply": {
-        "model": "integrateddynamics:block/part_redstone_writer_inactive",
+        "model": "integrateddynamics:block/part_fluid_reader",
         "y": 270
       },
       "when": {
-        "part_east": "writer",
-        "status": "inactive"
+        "part_east": "fluid_reader"
       }
     },
     {
       "apply": {
-        "model": "integrateddynamics:block/part_redstone_writer_active",
+        "model": "integrateddynamics:block/part_redstone_writer_inactive",
         "y": 270
       },
       "when": {
-        "part_east": "writer",
-        "status": "active"
+        "part_east": "writer"
       }
     }
   ]

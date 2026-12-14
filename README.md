@@ -1,4 +1,4 @@
-# Integrated Dynamics → Horizon (slices 1–5)
+# Integrated Dynamics → Horizon (slices 1–6)
 
 A Horizon port of **Integrated Dynamics 1.38.2** (`CyclopsMC/IntegratedDynamics`,
 **MIT**), Minecraft 1.21.1 NeoForge, from the exact ATM10 pack jar.
@@ -30,6 +30,14 @@ total reads back in `/integrateddynamics info` (`inventories east=count:N`)
 while the cable channel and every writer emit it clamped to 0..15, and an
 empty or absent container reads 0.
 
+**Slice 6 adds the Fluid Reader:** a Fluid Reader part reads the amount in
+tank 0 of the tank on its face (upstream's `amount` aspect) — the exact
+millibuckets read back in `/integrateddynamics info` (`fluids east=amount:N`)
+while the cable channel and every writer emit it clamped to 0..15, and an
+empty or absent tank reads 0. Energy amounts stay unported: upstream reads
+them through the Machine Reader, and no energy store exists in this package
+yet.
+
 What is not here: the logic programmer, materializer, proxy, delay, every other
 typed value (string, list, double, NBT, operators), the other part families,
 the machines, the menril resource chain beyond the crystallized chunk the
@@ -42,7 +50,7 @@ One flat `.hmod` (Horizon mod API 0.2), content and code together:
 
 ```text
 integrateddynamics.hmod
-  horizon-mod.toml   the manifest and the only identity (0.2.5)
+  horizon-mod.toml   the manifest and the only identity (0.2.6)
   Cargo.toml         horizon-mod-api from .horizon/sdk/ (fetched, never shipped)
   src/lib.rs         the one #[mod_api::horizon_mod] impl Hooks + the cable's Parts
   src/runtime.rs     the pure cable and World Reader rules

@@ -1,4 +1,4 @@
-# Integrated Dynamics → Horizon (slices 1–2)
+# Integrated Dynamics → Horizon (slices 1–6)
 
 Port of **Integrated Dynamics 1.38.2** (`CyclopsMC/IntegratedDynamics`, **MIT**
 per the jar's `META-INF/neoforge.mods.toml`), Minecraft 1.21.1 NeoForge, from
@@ -10,15 +10,17 @@ Provenance, the jar inventory and the upstream behaviour:
 [`FINDINGS.md`](FINDINGS.md). The jar is kept at
 `ports/_shared/carry-work/integrateddynamics/`.
 
-**Package version 0.2.5** — slice 5 (the Inventory Reader's count aspect) on the **recut pin
+**Package version 0.2.6** — slice 6 (the Fluid Reader's amount aspect) on the **recut pin
 `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** + horizon-mixins
-`e59da9094f0c2fdda6c627fe9eff22dec6a906f0` (the 2026-12-09 campaign pin; slice 4's 0.2.4 added
-the `long` typed value, slice 3's 0.2.3 the Variable Store minimum at the same pin, slice 2's
-0.2.2 was built at the retired `0a875da`, 0.2.0/0.2.1 at `0b14f8a`). `src/runtime.rs` grew by
-slices 3–5's rules; a new slice is the recorded reason to extend it
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0` (the 2026-12-09 campaign pin; slice 5's 0.2.5 added
+the Inventory Reader, slice 4's 0.2.4 the `long` typed value, slice 3's 0.2.3 the Variable
+Store minimum at the same pin, slice 2's 0.2.2 was built at the retired `0a875da`,
+0.2.0/0.2.1 at `0b14f8a`). `src/runtime.rs` grew by slices 3–6's rules; a new slice is the
+recorded reason to extend it
 ([slice 3](#slice-3--recut-to-11cd443-the-variable-store-minimum),
 [slice 4](#slice-4-the-long-typed-value),
-[slice 5](#slice-5-the-inventory-reader-count)).
+[slice 5](#slice-5-the-inventory-reader-count),
+[slice 6](#slice-6-the-fluid-reader-amount)).
 
 **Class + tier:** `content` / **`deep`** (ledger row; provenance
 `ports/_shared/source-map/atm10-sources.csv`). Approach per Horizon's
@@ -451,19 +453,113 @@ attempted.
    immutable borrow in the recompute — fixed with per-call `&*host` reborrows;
    both are recorded in the gate log's correction note.
 
+## Slice 6: the Fluid Reader (amount aspect)
+
+**Chosen from** gap 2's remaining reader/writer families, gate-first at pin
+`11cd443` (logged in
+`ports/_shared/evidence/integrateddynamics-fluidreader/gate.log`). Upstream
+at tag `1.21.1-1.38.2` (commit `807508c12286c26dd7d97b059bdb450f18af6ca8`):
+`PartTypeFluidReader.java:19-34` registers fourteen aspects; the integer ones
+in `Aspects.Read.Fluid` are `amount` (`Aspects.java:320-323`, the activatable
+tank's amount at the default tank id 0), `totalamount` (:324-339), `capacity`,
+`totalcapacity` and `tanks`; the booleans `full`/`empty`/`nonempty`/
+`applicable` (:284-318) would also fit the channel as 15/0; `fillratio`
+(double), the two lists and the fluid-stack/block objects need typed values
+and stay `blocked(typed-value: value-types)`. The read source is the target
+block's `Capabilities.FluidHandler.BLOCK` on the part's side
+(`AspectReadBuilders.java:222-226`). **Energy was deferred**: upstream has no
+energy reader part — energy amounts are Machine Reader aspects
+(`INTEGER_ENERGYSTORED`, `Aspects.java:639-642`, property `amount`), and the
+pin's `ENERGY` capability answers only a mod block entity's declared buffer,
+of which this package has none yet (the energy battery is gap 6). Fluid has a
+vanilla target the pin answers today: the `FLUIDS` capability
+(`level.capability(host, &FLUIDS, target, Some(side))`, handler `size`/
+`amount` per tank — the ITEMS route slice 5 proved) reads a water cauldron's
+one tank in exact thirds of a bucket (333/666/1000 mB). String and list stay
+`blocked(typed-value: value-types)` and were not attempted.
+
+### What the slice does
+
+- **`integrateddynamics:part_fluid_reader`** item and part value
+  (`part_<face>=fluid_reader` on the cable, six multipart models carried
+  from the jar with `part/fluid_reader_back.png` / `front.png`).
+- **Aspect `amount`** per Fluid Reader face, saved in the cable's block
+  entity as `aspect_<face>` (the part screen is still gap 3, so a placed part
+  starts at `amount`; `/integrateddynamics aspect <pos> <face> amount`
+  selects it, operator-only like the other readers', and any other name is
+  refused by name). The reading is upstream's tank-0 amount; an empty slot or
+  a target with no tank contributes 0.
+- **Same channel rule as slices 1–5**: every reader on the connected network
+  contributes a reading and the channel is the strongest, clamped 0..15; every
+  Redstone Writer emits it. The exact amount is reported unclamped by
+  `/integrateddynamics info` as a `fluids east=amount:N` line (and the aspect
+  joins the `aspects` line), so a full water cauldron reads exact 1000 at the
+  cable while the channel and a writer's probe read 15.
+- **The cable's `status` blockstate is dropped** (see deviations): the sixth
+  part value took the cable to 6^6 x 2 = 93,312 states, over the pin's
+  65,536-state block limit, and the first 0.2.6 e2e crashed at load with
+  `TooManyStates`. Without `status` the cable is 46,656 states; the writer
+  keeps its inactive model, and part status stays exact in the BE-derived
+  `info` readout but no longer selects a model.
+
+### Deliberate deviations
+
+| Upstream | Here | Why |
+|---|---|---|
+| The aspect is picked in the part screen with a variable card | saved `aspect_<face>` name set by the operator command; a placed part defaults to `amount` | the part screen is gap 3; a default keeps the item usable without it |
+| The reader's value is the bound aspect's typed value on the network's variable system | the amount aspect's exact millibuckets are the `info` readout, and its 0..15 clamp joins the one strongest-reading channel | one integer channel per network (slice 1); per-part typed channels are gap 8 |
+| Fourteen aspects (booleans, five integers, double, lists, objects) | `amount` only | the brief's minimum; `totalamount` and the rest are refused by name, and the typed aspects stand blocked |
+| Cable `status` state selects the writer's active/inactive model | no `status` state; the writer model is always the inactive one | 93,312 states exceeds the pin's 65,536-state block limit (measured `TooManyStates` crash); status remains in the `info` readout |
+| Fluid Reader aspects are active only with a card | active while the channel is > 0, like slices 1–5's parts | no card layer in this slice |
+
+### Coverage (slice 6)
+
+| family in the jar | state | where |
+|---|---|---|
+| `part_fluid_reader` item + part placement | **tested** | e2e V2 (right-click places it, `info` reports `west=fluid_reader`); the control leg refuses the id |
+| aspect `amount`, exact above the clamp | **tested** | e2e V (water cauldron level 1: `fluids east=amount:333`, cable value 15, probe 15, lamp lit; level 3: exact `amount:1000`, channel/probe 15) |
+| empty/absent tank differential | **tested** | e2e V (empty cauldron: exact `amount:0`, channel/probe 0, lamp dark; emptied cauldron back to 0) |
+| `/integrateddynamics aspect` on a fluid face | **tested** | e2e V (`aspect amount` accepted and reported; `totalamount` refused by name) |
+| `/integrateddynamics info` aspects + fluids lines | **tested** | e2e V (`aspects east=amount`, parsed exact amounts) |
+| aspects `totalamount`, `capacity`, `totalcapacity`, `tanks`, `full`, `empty`, `nonempty`, `applicable` | **not ported** | they fit the channel (integers exact, booleans 15/0) but this slice carries the amount minimum; `totalamount` is refused by name in e2e V |
+| aspect `fillratio` (double), tank lists, fluid-stack/block slots | **blocked(typed-value: value-types)** | unchanged; string/list stand |
+| energy reader aspects (`amount`/`capacity` energy stored) | **not ported** | upstream reads them through the Machine Reader part, and no energy store exists in this package to face; the pin's `ENERGY` capability is proven present but targetless here |
+| the Fluid Reader part recipe | **not carried** | it needs `variable_transformer_input` (gap 1), like the other part recipes |
+
+### Red → green (slice 6, TDD)
+
+1. **Red** `runtime::tests::a_fluid_reader_is_a_known_part` (and its three
+   siblings) on the 0.2.6 manifest: `error[E0599]: no variant … FluidReader`
+   ×3, `error[E0433]: cannot find type FluidAspect` ×14,
+   `error[E0425]: cannot find function fluid_reading` (28 errors, exit 101,
+   forwarded — `sdk-test-red-forwarded.log`; the first forwarded attempt used
+   the `env -C` form and failed exit 125 on the remote, the slice-3 test
+   precedent, then the port-cwd form ran). **Green**: `Part::FluidReader`,
+   `FluidAspect::Amount`, `fluid_reading` / `fluid_redstone_level`, 38 tests
+   pass forwarded.
+2. **Load correction**: the first 0.2.6 launcher e2e crashed at load,
+   `block integrateddynamics:cable: TooManyStates` (93,312 > 65,536 states);
+   dropping the cosmetic `status` state (above) fixed the load, after which
+   the full ladder and all three e2e legs re-ran green on the final bytes.
+
 ## Next slice
 
-From gap 2: the **remaining reader/writer part families** (fluid, energy, the
-inventory writer) on the same right-click + operator-command harness shape —
-the next whose reading fits the one-integer channel exact (a fluid tank's
-amount or an energy store's amount, clamped like every other reading, with
-the exact amount in an `info` readout). String and list stay
-`blocked(typed-value: value-types)`: no carried family yet needs their exact
-read-back beyond the channel, and the World Reader's string/list aspects
-(`name`/`players`) have no channel shape. In-game assertion: place the part
-facing a tank/store at a known level, and read the exact parsed `info` value
-plus the writer's probe level (not just a lamp), with an empty-target
-differential at 0 and a `SELFTEST` inversion that fails.
+From gap 2: the **energy reader** — upstream's Machine Reader energy aspects
+(`amount`/`capacity`, `Aspects.java:639-647`) — gated on first carrying an
+energy store in this package, since the pin's `ENERGY` capability answers
+only a mod block entity's declared buffer and vanilla answers nothing. The
+smallest honest shape is the Energy Battery machine (gap 6) with a declared
+`block_energy` buffer, then a Machine Reader part whose `amount` aspect reads
+it through the `ENERGY` capability on the part's side — the FLUIDS route.
+String and list stay `blocked(typed-value: value-types)`: no carried family
+yet needs their exact read-back beyond the channel. In-game assertion: place
+the part facing the battery at a known stored FE, assert the exact parsed
+`info` amount and the writer's probe level (clamped), an empty-battery
+differential at 0, a `SELFTEST` inversion that fails with EXIT:1, and every
+earlier leg (A–G, Q/R/S, T, U/U2, V/V2, H–P) green in the same run. Gate
+first: upstream Machine Reader aspects cited and the pin's per-side energy
+read plus the battery's declared buffer; absent a battery surface, record
+`blocked(<symbol>)` and keep 0.2.6 green.
 
 ## Pin migration to `0a875da` (2026-11-21)
 
@@ -821,6 +917,13 @@ Logs: `ports/_shared/evidence/integrateddynamics/`.
 | **0.2.5 package check** | `cargo horizon-mod check integrateddynamics.hmod` | exit 0, forwarded: `integrateddynamics 0.2.5`, 61544 bytes, SHA-256 above — `integrateddynamics-inventoryreader/sdk-check-forwarded.log` |
 | **0.2.5 fits** | `cargo horizon-mod fits … --build nightly` | exit 0, `f1bb66f  fits`, forwarded — `integrateddynamics-inventoryreader/sdk-fits-forwarded.log` |
 | **0.2.5 launcher build** | `launcher-game.sh build integrateddynamics` | forwarded failed exit 127 (relative path) then exit 10 (remote ALSA/udev dev files missing) — the launcher127-10 precedent; scoped-local for that step: `native build nightly-2026-12-06-11cd443 on 11cd443: integrateddynamics 0.2.5` (`native-11cd443-a8fa0dd55466`) — `integrateddynamics-inventoryreader/launcher-build-forwarded.log`, `launcher-build-forwarded2.log`, `launcher-build-local.log` |
+| **0.2.6 tests (fluid reader)** | `cargo test` at `11cd443` | **38 passed**, 0 failed (30 runtime + 8 support), forwarded with `BUILD_LOCAL` unset — `integrateddynamics-fluidreader/sdk-test-forwarded2.log` (red: forwarded `sdk-test-red-forwarded.log`, E0599/E0433/E0425 ×28 exit 101; the first forwarded attempt's `env -C` form failed exit 125, the slice-3 test precedent) |
+| **0.2.6 lints** | `cargo clippy --all-targets -- -D warnings` | exit 0, **0 warnings**, forwarded — `integrateddynamics-fluidreader/sdk-clippy-forwarded2.log` |
+| **0.2.6 formatting** | `cargo fmt --check` | clean, forwarded (forwarded check first failed exit 1 with diffs; scoped-local `cargo fmt` for that exact step — the fmt-diffs precedent — then forwarded check clean) — `integrateddynamics-fluidreader/sdk-fmt-forwarded.log`, `sdk-fmt-local.log`, `sdk-fmt-forwarded3.log` |
+| **0.2.6 reproducibility** | `rm -f Cargo.lock` before each build, `cmp` both | **byte-identical** (`d1bee106…5324`, 64,920 B) — `integrateddynamics-fluidreader/build5-forwarded.log`, `build6-forwarded.log` (both forwarded; builds 1–4 were the pre-`status`-drop and pre-README bytes) |
+| **0.2.6 package check** | `cargo horizon-mod check integrateddynamics.hmod` | exit 0, forwarded: `integrateddynamics 0.2.6`, 64920 bytes, SHA-256 above — `integrateddynamics-fluidreader/sdk-check-forwarded3.log` |
+| **0.2.6 fits** | `cargo horizon-mod fits … --build f1bb66f` | exit 0, `f1bb66f  fits`, scoped-local after forwarded exit 2 twice (`no SDK release` / nightly SDK missing, the fits2 precedent) — `integrateddynamics-fluidreader/sdk-fits-forwarded.log`, `sdk-fits-local6.log` |
+| **0.2.6 launcher build** | `launcher-game.sh build integrateddynamics` | forwarded failed exit 127 (relative path) then exit 10 (remote ALSA/udev dev files missing) — the launcher127-10 precedent; scoped-local for that step (one retry after a concurrent native-build lock, exit 10) — `integrateddynamics-fluidreader/launcher-build-forwarded.log`, `launcher-build-forwarded2.log`, `launcher-build-local4.log` |
 | **0.2.2 tests** | `cargo test` at `0a875da` | **24 passed**, 0 failed (16 runtime + 8 support) — `sdk-test.log` |
 | **0.2.2 lints** | `cargo clippy --all-targets -- -D warnings` | exit 0, **0 warnings** — `sdk-clippy.log` |
 | **0.2.2 formatting** | `cargo fmt --check` | clean — `sdk-fmt.log` |
@@ -898,6 +1001,15 @@ item models, its two carried textures and the `inventory_reader` cable part
 value), no `Cargo.lock` inside, built twice byte-identical forwarded at
 `11cd443`.
 
+**0.2.6 deliverable:** `ports/integrateddynamics/integrateddynamics.hmod`,
+**64,920 B**, SHA-256
+`d1bee106a739a2abf8f9fc2d47e33a6f8c477ad3f8ab8acfe16ad81d74ab5324`,
+**70 entries** (the 0.2.5 trees plus the Fluid Reader item, its block and
+item models, its two carried textures and the `fluid_reader` cable part
+value, minus the writer-active model the dropped `status` state no longer
+selects), no `Cargo.lock` inside, built twice byte-identical forwarded at
+`11cd443`.
+
 ### The in-game ladder
 
 `ports/tools/launcher-game.sh build integrateddynamics` (Nightly `0a875da`,
@@ -946,6 +1058,21 @@ unchanged before and after every forwarded step):
 | selftest: `SELFTEST=I` (phase U demands 8; the chest holds 7) | `e2e-inventoryreader-selftest.log` | **FAIL** `U (7 items channel): the cable's value is 7, expected 8` + `EXIT:1` |
 | control: the same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-inventoryreader-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
 | forwarded e2e attempts (scoped-local followed, launcher env) | `integrateddynamics-inventoryreader/e2e-forwarded.log`, `e2e-forwarded2.log` | exit 127 (relative path from the remote port cwd), then `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
+
+Fresh legs on the 0.2.6 bytes (`11cd443` launcher game, logs in
+`integrateddynamics-fluidreader/`, copies as `e2e-fluidreader-*.log` in
+`repin-11cd443/`; canonical `integrateddynamics-e2e/` logs hash-checked
+unchanged before and after every forwarded step — the forwarded pulls
+reverted the two pre-reconcile one-line logs and `sdk-test.log` repeatedly,
+restored verbatim each time from the slice's backups, gates re-run after
+each restore, see the slice report):
+
+| Leg | Log | Result |
+|---|---|---|
+| package leg | `e2e-fluidreader-default.log` | **PASS** + `EXIT:0`: A–G (redstone), Q–S (typed store), T (long), U (inventory), V (fluid: empty `amount:0` differential with probe 0, level 1 exact `amount:333` with channel/probe clamped 15, level 3 exact `amount:1000` clamped 15, emptied `amount:0`, aspect `amount` accepted, `totalamount` refused; V2 right-click placement), H–P (World Reader six aspects) — same run |
+| selftest: `SELFTEST=F` (phase V demands 334; the cauldron holds 333) | `e2e-fluidreader-selftest.log` | **FAIL** `V (level 1 exact): the exact fluid amount is 333, expected 334` + `EXIT:1` |
+| control: the same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-fluidreader-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
+| forwarded e2e attempt (scoped-local followed, launcher env) | `integrateddynamics-fluidreader/e2e-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
 
 Harness facts this leg taught (kept for the next slice):
 
@@ -996,12 +1123,31 @@ renderer, per-face channels). Recorded for this migration and slice 2:
   never ticked answers 0 until its first `level_tick_post`;
 - `/integrateddynamics part|aspect` refuse a dimension other than the one in
   place (the write helpers act there);
+- the cable no longer carries a `status` blockstate (slice 6): six part values
+  on six faces with `status` was 93,312 states, over the pin's 65,536-state
+  block limit, so the writer's model is always its inactive texture; the
+  status remains exact in the `info` readout;
 - `src/support.rs` carries 8 tests (the state-string parser, the cell budget, the
   chunk guard); the rest of the glue is exercised in game (the e2e).
 
 ## Changelog for the resubmission
 
-> Version 0.2.5 adds slice 5, the Inventory Reader: a new cable part that
+> Version 0.2.6 adds slice 6, the Fluid Reader: a new cable part that reads
+> the amount in tank 0 of the tank on its face (upstream's amount aspect).
+> The exact millibuckets read back in the info readout (fluids east=amount:N,
+> unclamped) while an adjacent cable network carries it clamped to 15, so a
+> water cauldron at level 1 reads exact 333 and at level 3 exact 1000 with
+> the channel at 15, and an empty tank reads 0. The part item places by
+> right-click like the other readers, its aspect is selected by the operator
+> aspect command (amount only this slice; totalamount, the other integer and
+> boolean aspects and every typed aspect stand, and energy amounts stand
+> until an energy store exists in this package), and its recipe needs the
+> uncarried variable transformer like the other part recipes. The cable's
+> status blockstate is dropped (six part values on six faces with status
+> exceeded the block state limit); the writer keeps its inactive model and
+> the status remains in the info readout. Proven in game on the 0.2.6 bytes
+> in the same run as every earlier leg; SELFTEST=F inverts the amount
+> expectation and fails. Version 0.2.5 adds slice 5, the Inventory Reader: a new cable part that
 > counts the items in the container on its face (upstream's count aspect).
 > The exact total reads back in the info readout (inventories east=count:N,
 > unclamped) while an adjacent cable network carries it clamped to 15, so 7
