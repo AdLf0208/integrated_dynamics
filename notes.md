@@ -1,4 +1,4 @@
-# Integrated Dynamics → Horizon (slices 1–11)
+# Integrated Dynamics → Horizon (slices 1–12)
 
 Port of **Integrated Dynamics 1.38.2** (`CyclopsMC/IntegratedDynamics`, **MIT**
 per the jar's `META-INF/neoforge.mods.toml`), Minecraft 1.21.1 NeoForge, from
@@ -10,7 +10,8 @@ Provenance, the jar inventory and the upstream behaviour:
 [`FINDINGS.md`](FINDINGS.md). The jar is kept at
 `ports/_shared/carry-work/integrateddynamics/`.
 
-**Package version 0.2.11** — slice 11 (the Machine Reader `fillratio` aspect;
+**Package version 0.2.12** — slice 12 (the Fluid Reader remaining aspects;
+slice 11's 0.2.11 was the Machine Reader `fillratio` aspect;
 slice 10's 0.2.10 was the energy booleans
 `isfull`/`isempty`/`isnonempty`) at
 `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
@@ -1048,25 +1049,103 @@ game was built with the pin-built launcher
 | control: same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
 | forwarded e2e attempt | `e2e-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
 
+## Slice 12: the Fluid Reader remaining aspects
+
+**Chosen from** gap 2's fluid remainder (slice 6 deferred all but `amount`),
+gate-first (logged in
+`ports/_shared/evidence/integrateddynamics-fluidaspects/gate.log`). The gate
+question was whether the pin's fluid handler exposes capacity beside amount:
+it does — `ResourceHandler<FluidResource>` answers `size()`, `resource()`,
+`amount()` and a resource-relative `capacity(index, &resource)` — so the
+slice is EXPRESSIBLE with one stated scope limit (below). Upstream at tag
+`1.21.1-1.38.2` (commit `807508c12286c26dd7d97b059bdb450f18af6ca8`), re-read
+this slice: `Aspects.java:284-370` (`Read.Fluid`): `full` (every tank full),
+`empty`, `nonempty`, `applicable` (tanks > 0), integers `amount` (carried),
+`totalamount` (saturating sum), `capacity` (tank 0), `totalcapacity`,
+`tanks`, and double `fillratio` (activatable amount/capacity, no capacity-0
+guard upstream).
+
+### What the slice does
+
+- **Nine aspects** per Fluid Reader face beside `amount`: `totalamount`,
+  `capacity`, `totalcapacity`, `tanks`, `full`, `empty`, `nonempty`,
+  `applicable`, `fillratio`, selected by the operator aspect command.
+  Readings are pure functions of per-tank (amount, capacity) pairs from the
+  same per-side `FLUIDS` handler: totals saturate at `i32::MAX` like
+  upstream's int sums; booleans read exact 15/0; `fillratio` prints the
+  exact quotient in the info readout (`fillratio:0.333` at cauldron level 1,
+  `:1` full, `:0` empty) with the channel at round(ratio × 15) (5 at level
+  1), as slice 11's machine fillratio does.
+- **Runtime**: `FluidAspect` grows to the ten aspects above;
+  `fluid_reading(aspect, tanks)` takes (amount, capacity) pairs and
+  `fluid_fill_ratio` carries the quotient; `fluid_tanks` in support reads
+  the pairs (capacity through the held resource).
+- **Still refused by name**: `fluidstacks`, `capacities`, `fluid`, `block`
+  (list/object typed values, `blocked(typed-value: value-types)`).
+
+### Deliberate deviations
+
+| Upstream | Here | Why |
+|---|---|---|
+| `getTankCapacity(i)` is resource-independent: an empty cauldron reads capacity 1000 | an empty tank's capacity/totalcapacity read 0 | the pin's capacity read is resource-relative (`capacity(index, &resource)`); an empty tank has no resource to ask with. Booleans and the ratio still match upstream on every cauldron state (empty tank: full false, fillratio 0.0 = 0/1000) |
+| `fillratio` with capacity 0 reads NaN (0/0) | reads 0.0 | slice 11's guard carried over; no tank this package reaches divides by a positive capacity except filled ones |
+| Zero tanks: `full` reads true vacuously | reads false | an absent handler contributes no tanks here; `applicable` still reads false as upstream's empty handler does |
+| `empty` can read true with fluid in a 0-capacity tank (its per-tank test) | any amount > 0 reads not-empty | the amount-only test is the behaviour the aspect names; no declared tank reaches the edge |
+
+### Coverage (slice 12)
+
+| family in the jar | state | where |
+|---|---|---|
+| aspect `amount`/`capacity`/`totalcapacity`/`totalamount`/`tanks` on the cauldron, exact | **tested** | e2e V (`amount:333`/`1000`/`0`, `capacity:1000`, `totalcapacity:1000`, `tanks:1`, `totalamount:0` at empty) |
+| booleans `empty`/`nonempty`/`full`/`applicable` exact at empty, level 1 and level 3 | **tested** | e2e V (empty: `empty:15`, `applicable:15`, `nonempty:0`, `full:0`; level 3: `full:15`) |
+| aspect `fillratio` exact (`0.333`/`1`/`0`) | **tested** | e2e V (channel 5 at level 1, 15 at level 3, 0 empty) |
+| capacity aspects on an empty tank | **tested, resource-relative scope** | e2e V asserts the level-0 differential through the booleans/ratio; capacity of the empty tank reads 0 by the gate's stated scope (unit-pinned) |
+| aspects `fluidstacks`/`capacities`/`fluid`/`block` | **blocked(typed-value: value-types)** | `fluidstacks` refused by name in e2e V |
+| slices 1–11 (network, readers, battery, generator, capacity, booleans, fillratio) | **tested same run** | e2e A–U2, V2, W/W2, X/X2, H–P on the 0.2.12 bytes |
+
+### Red → green (slice 12, TDD)
+
+1. **Red**: new fluid tests failed forwarded with exit 101 (no variants,
+   `&[u32]` vs pair mismatches, `sdk-test-red-forwarded.log`). **Green**:
+   the ten-variant `FluidAspect`, pair-based `fluid_reading` and the
+   `fluid_tanks` route — **51 tests pass forwarded**
+   (`sdk-test-final-forwarded.log`).
+
+### In-game legs (slice 12)
+
+Launcher 0.2.109 refuses the `7ec3f5b` SDK index (forwarded launcher build
+exit 7, `launcher-build-forwarded.log`); the modded game was built with the
+pin-built launcher
+(`HORIZON_LAUNCHER_OVERRIDE=ports/_shared/bin/launcher-pinbuilt-7ec3f5b/horizon-launcher`,
+`launcher-build-pinbuilt-local.log`, exit 0). Legs in
+`ports/_shared/evidence/integrateddynamics-fluidaspects/` as `e2e-*.log`
+(copies as `e2e-fluidaspects-*.log` in `evidence/integrateddynamics/`):
+
+| Leg | Log | Result |
+|---|---|---|
+| package leg | `e2e-default.log` | **PASS** + `EXIT:0`: A–G, Q/R/S, T, U/U2, V (cauldron `amount:333`, `capacity:1000`, `fillratio:0.333` channel 5, booleans exact at empty/level 1/level 3, `fluidstacks` refused), V2, W/W2, X/X2, H–P — same run |
+| selftest: `SELFTEST=G` (level-1 ratio demands 0.334) | `e2e-selftest-g.log` | **FAIL** `V (level 1 fillratio exact): the exact fluid fillratio is 0.333, expected 0.334` + `EXIT:1` |
+| control: same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
+| forwarded e2e attempt | `e2e-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
+
 ## Next slice
 
-The Machine Reader's energy family is now complete at this pin (`amount`,
-`capacity`, the three booleans and `fillratio`); the remaining machine
-aspects are the typed families (temperature, recipe, operator/object) and
-the five refused booleans, all waiting on pin surface that does not exist at
-`7ec3f5b`. Next family by the gap list: the **Fluid Reader's remaining
-aspects** (gap 2, slice 6 deferred them) — upstream's fluid booleans and
-double ratios are pure functions of the same per-side tank answers the
-`amount` read uses, if the pin's fluid handler exposes the second number
-they need. Gate first: re-cite the upstream fluid aspect definitions
-(`Aspects.java` fluid family) and re-verify at the pin whether the fluid
-handler answers a capacity beside its amount — if it does not, stop with
-`blocked(<symbol>)` naming the missing read and keep 0.2.11 green. In-game
-assertion if expressible: on a water cauldron at level 1 (333 mB of 1000),
-the fluid booleans/ratio read exact in the info readout (empty differential
-at level 0 first), a SELFTEST inversion fails EXIT:1 naming the observed
-value, and every earlier leg (A–P incl. W/X booleans and fillratio) green in
-the same run. String/list stay `blocked(typed-value: value-types)`. (The
+The Fluid Reader's integer/boolean/double family is complete; the remaining
+reader remainder by gap 2 is the **Inventory Reader's other aspects**
+(slice 5 carried only `count`): upstream's inventory booleans
+(`full`/`empty`/`nonempty`/`applicable`) and integers (`slots`,
+`slotsfilled`) are pure functions of the per-slot counts the pin's `ITEMS`
+handler already answers for `count` (slot count from its size, filled
+slots from non-zero counts). Gate first: re-cite the upstream inventory
+definitions (`Aspects.java` inventory family) and verify the pin handler
+answers slot size beside counts at `7ec3f5b` — expected expressible with no
+new surface; if the size read is absent, stop `blocked(<symbol>)` keeping
+0.2.12 green. In-game assertion if expressible: on the 27-slot chest,
+empty reads `empty:15`/`slots:27`/`slotsfilled:0` exact (the differential),
+7 items read `nonempty:15`/`slotsfilled:7` exact with `count:7` consistent,
+a SELFTEST inversion fails EXIT:1 naming the observed value, and every
+earlier leg (A–P incl. fluid aspects, energy booleans and fillratio) green
+in the same run. String/list stay `blocked(typed-value: value-types)`. (The
 remaining machines of gap 6 — squeezer, drying basin — wait on the menril
 chain, gap 5.)
 
@@ -1707,6 +1786,20 @@ gates after each, and the canonical `sdk-test.log` now carries this slice's
 | control: same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-fillratio-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
 | forwarded e2e attempt | `e2e-fillratio-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
 
+Fresh legs on the 0.2.12 bytes (`7ec3f5b` pin-built-launcher game, logs in
+`integrateddynamics-fluidaspects/`, copies as `e2e-fluidaspects-*.log` in
+`evidence/integrateddynamics/`; the forwarded-pull hazard protocol held —
+backups before every forwarded pull, `restore-hazard.sh` + hash-check +
+gates after each, and the canonical `sdk-test.log` now carries this slice's
+51-test forwarded log with the backup and baseline updated to its sha):
+
+| Leg | Log | Result |
+|---|---|---|
+| package leg | `e2e-fluidaspects-default.log` | **PASS** + `EXIT:0`: A–G, Q–S, T, U/U2, V (fluid aspects: `capacity:1000`, `fillratio:0.333`/`1`/`0`, booleans exact), V2, W/W2, X/X2, H–P — same run |
+| selftest: `SELFTEST=G` (demands ratio 0.334) | `e2e-fluidaspects-selftest-g.log` | **FAIL** `V (level 1 fillratio exact): the exact fluid fillratio is 0.333, expected 0.334` + `EXIT:1` |
+| control: same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-fluidaspects-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
+| forwarded e2e attempt | `e2e-fluidaspects-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
+
 Harness facts this leg taught (kept for the next slice):
 
 - Re-selecting an already-selected aspect is a same-value block-entity merge,
@@ -1781,7 +1874,19 @@ chunk, the multipart renderer, per-face channels). Recorded for this migration a
 
 ## Changelog for the resubmission
 
-> Version 0.2.11 adds slice 11, the Machine Reader `fillratio` aspect
+> Version 0.2.12 adds slice 12, the Fluid Reader's remaining aspects
+> (`totalamount`, `capacity`, `totalcapacity`, `tanks`, `full`, `empty`,
+> `nonempty`, `applicable` and `fillratio` beside slice 6's `amount`):
+> facing a water cauldron at level 1 the info readout reports exact
+> `amount:333`, `capacity:1000` and `fillratio:0.333` (channel 5), at level
+> 3 `full:15` and `fillratio:1`, and empty `empty:15` with `fillratio:0`.
+> The pin's fluid handler answers capacity beside amount (resource-relative,
+> so an empty tank's capacity reads 0 where upstream reads its declared
+> maximum — recorded in the notes). Proven in game on the 0.2.12 bytes in
+> the same run as every earlier leg (game built with the pin-built launcher
+> while launcher 0.2.109 refuses the new SDK index); SELFTEST=G inverts the
+> parsed level-1 ratio and fails naming the observed value. Version 0.2.11
+> adds slice 11, the Machine Reader `fillratio` aspect
 > (upstream `DOUBLE_ENERGYFILLRATIO`): the info readout reports the exact
 > stored share of capacity (for example `fillratio:0.5` on a battery charged
 > to 500,000 of 1,000,000 FE, `fillratio:1` full and `fillratio:0` empty, and

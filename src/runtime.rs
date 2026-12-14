@@ -331,29 +331,75 @@ pub fn inventory_redstone_level(count: u64) -> u8 {
 }
 
 /// A Fluid Reader aspect: the part of upstream's `Aspects.Read.Fluid` this
-/// slice carries. Upstream registers fourteen aspects; only the integer ones
-/// (`amount`, `totalamount`, `capacity`, `totalcapacity`, `tanks`) fit the
-/// network's one-integer channel exact, and this slice carries the brief's
-/// minimum, `amount` - the activatable tank's amount at upstream's default
-/// tank id 0. The booleans would map as 15/0 like the World Reader's;
-/// `fillratio` (double), the lists and the fluid-stack/block objects need
-/// typed values.
+/// port carries. Upstream registers fourteen aspects; slice 6 carried
+/// `amount` (the activatable tank at upstream's default tank id 0) and slice
+/// 12 adds the remaining integer, boolean and double aspects. The list and
+/// fluid-stack/block object aspects need typed values and stay refused by
+/// name. Every reading here is a pure function of the per-tank
+/// (amount, capacity) pairs the pin's fluid handler answers per side; the
+/// booleans read 15/0 like the World Reader's, and `fillratio`'s exact
+/// quotient is the readout while its channel carries round(ratio × 15), as
+/// slice 11's machine fillratio does (see the gate log for the pin's
+/// resource-relative capacity read and its empty-tank scope).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FluidAspect {
     /// `read.integer.fluid.amount`: the amount in tank 0 of the tank on the
     /// part's face (0 for an empty or absent tank).
     Amount,
+    /// `read.integer.fluid.totalamount`: the sum of every tank's amount,
+    /// saturating at `i32::MAX` like upstream's int sum.
+    TotalAmount,
+    /// `read.integer.fluid.capacity`: tank 0's capacity for the fluid it
+    /// holds (0 for an empty or absent tank; see the gate scope).
+    Capacity,
+    /// `read.integer.fluid.totalcapacity`: the sum of every tank's capacity,
+    /// saturating at `i32::MAX`.
+    TotalCapacity,
+    /// `read.integer.fluid.tanks`: how many tanks the handler answers.
+    Tanks,
+    /// `read.boolean.fluid.full`: every tank at its capacity (15/0).
+    Full,
+    /// `read.boolean.fluid.empty`: no tank holds fluid (15/0).
+    Empty,
+    /// `read.boolean.fluid.nonempty`: some tank holds fluid (15/0).
+    NonEmpty,
+    /// `read.boolean.fluid.applicable`: a tank is present (15/0).
+    Applicable,
+    /// `read.double.fluid.fillratio`: tank 0's amount as a share of its
+    /// capacity (the exact quotient is the readout; the channel carries its
+    /// 0..15 analog clamp).
+    FillRatio,
 }
 
 impl FluidAspect {
-    /// Every aspect this slice carries, in the order `info` lists them.
-    pub const ALL: [FluidAspect; 1] = [FluidAspect::Amount];
+    /// Every aspect this port carries, in the order `info` lists them.
+    pub const ALL: [FluidAspect; 10] = [
+        FluidAspect::Amount,
+        FluidAspect::TotalAmount,
+        FluidAspect::Capacity,
+        FluidAspect::TotalCapacity,
+        FluidAspect::Tanks,
+        FluidAspect::Full,
+        FluidAspect::Empty,
+        FluidAspect::NonEmpty,
+        FluidAspect::Applicable,
+        FluidAspect::FillRatio,
+    ];
 
-    /// The aspect a saved aspect name selects; `None` for a name this slice does
+    /// The aspect a saved aspect name selects; `None` for a name this port does
     /// not carry (including `none`, a face that never had one chosen).
     pub fn from_name(name: &str) -> Option<FluidAspect> {
         match name {
             "amount" => Some(FluidAspect::Amount),
+            "totalamount" => Some(FluidAspect::TotalAmount),
+            "capacity" => Some(FluidAspect::Capacity),
+            "totalcapacity" => Some(FluidAspect::TotalCapacity),
+            "tanks" => Some(FluidAspect::Tanks),
+            "full" => Some(FluidAspect::Full),
+            "empty" => Some(FluidAspect::Empty),
+            "nonempty" => Some(FluidAspect::NonEmpty),
+            "applicable" => Some(FluidAspect::Applicable),
+            "fillratio" => Some(FluidAspect::FillRatio),
             _ => None,
         }
     }
@@ -362,16 +408,71 @@ impl FluidAspect {
     pub fn name(self) -> &'static str {
         match self {
             FluidAspect::Amount => "amount",
+            FluidAspect::TotalAmount => "totalamount",
+            FluidAspect::Capacity => "capacity",
+            FluidAspect::TotalCapacity => "totalcapacity",
+            FluidAspect::Tanks => "tanks",
+            FluidAspect::Full => "full",
+            FluidAspect::Empty => "empty",
+            FluidAspect::NonEmpty => "nonempty",
+            FluidAspect::Applicable => "applicable",
+            FluidAspect::FillRatio => "fillratio",
         }
     }
 }
 
-/// The exact reading a Fluid Reader aspect takes from the per-tank amounts of
-/// the tank on its face (in tank order, upstream's default tank id 0 first).
-pub fn fluid_reading(aspect: FluidAspect, tank_amounts: &[u32]) -> u64 {
+/// The exact reading a Fluid Reader aspect takes from the per-tank
+/// (amount, capacity) pairs of the handler on its face (in tank order,
+/// upstream's default tank id 0 first). Totals saturate at `i32::MAX` like
+/// upstream's int sums; the booleans read 15/0 (full needs every tank at a
+/// positive capacity, so an empty or absent tank never reads full here);
+/// `fillratio`'s integer is its analog channel clamp, while
+/// [`fluid_fill_ratio`] gives the exact quotient for the readout.
+pub fn fluid_reading(aspect: FluidAspect, tanks: &[(u32, u32)]) -> u64 {
+    let tank0 = tanks.first().copied().unwrap_or((0, 0));
+    let total = |amounts: bool| -> u64 {
+        tanks
+            .iter()
+            .fold(0u64, |sum, &(amount, capacity)| {
+                let part = if amounts { amount } else { capacity };
+                sum.saturating_add(u64::from(part).min(u64::from(i32::MAX as u32)))
+            })
+            .min(u64::from(i32::MAX as u32))
+    };
     match aspect {
-        FluidAspect::Amount => u64::from(tank_amounts.first().copied().unwrap_or(0)),
+        FluidAspect::Amount => u64::from(tank0.0),
+        FluidAspect::TotalAmount => total(true),
+        FluidAspect::Capacity => u64::from(tank0.1),
+        FluidAspect::TotalCapacity => total(false),
+        FluidAspect::Tanks => tanks.len() as u64,
+        FluidAspect::Full => u64::from(
+            u8::from(
+                !tanks.is_empty()
+                    && tanks
+                        .iter()
+                        .all(|&(amount, capacity)| capacity > 0 && amount >= capacity),
+            ) * 15,
+        ),
+        FluidAspect::Empty => {
+            u64::from(u8::from(tanks.iter().all(|&(amount, _)| amount == 0)) * 15)
+        }
+        FluidAspect::NonEmpty => {
+            u64::from(u8::from(tanks.iter().any(|&(amount, _)| amount > 0)) * 15)
+        }
+        FluidAspect::Applicable => u64::from(u8::from(!tanks.is_empty()) * 15),
+        FluidAspect::FillRatio => (fluid_fill_ratio(tank0.0, tank0.1) * 15.0)
+            .round()
+            .clamp(0.0, 15.0) as u64,
     }
+}
+
+/// Upstream's fluid `fillratio` double (Aspects.java:363-370): the
+/// activatable tank's amount over its capacity. Upstream has no capacity-0
+/// guard (0/0 reads NaN there); this port reads 0.0, the slice 11 machine
+/// guard carried over (see the gate log).
+#[must_use]
+pub fn fluid_fill_ratio(amount: u32, capacity: u32) -> f64 {
+    machine_fill_ratio(amount, capacity)
 }
 
 /// The redstone level an exact fluid reading gives a cable network: the
@@ -1192,14 +1293,55 @@ mod tests {
     #[test]
     fn the_amount_aspect_round_trips_its_name() {
         // Slice 6 carries upstream's INTEGER_AMOUNT (`Aspects.Read.Fluid`, the activatable
-        // tank-0 amount, default tankid 0); every other fluid aspect does not parse here.
-        assert_eq!(FluidAspect::ALL, [FluidAspect::Amount]);
+        // tank-0 amount, default tankid 0); slice 12 adds the remaining integer,
+        // boolean and double aspects. The list/object aspects do not parse here.
+        assert_eq!(
+            FluidAspect::ALL,
+            [
+                FluidAspect::Amount,
+                FluidAspect::TotalAmount,
+                FluidAspect::Capacity,
+                FluidAspect::TotalCapacity,
+                FluidAspect::Tanks,
+                FluidAspect::Full,
+                FluidAspect::Empty,
+                FluidAspect::NonEmpty,
+                FluidAspect::Applicable,
+                FluidAspect::FillRatio,
+            ]
+        );
         assert_eq!(FluidAspect::from_name("amount"), Some(FluidAspect::Amount));
         assert_eq!(FluidAspect::Amount.name(), "amount");
-        assert_eq!(FluidAspect::from_name("totalamount"), None);
-        assert_eq!(FluidAspect::from_name("capacity"), None);
-        assert_eq!(FluidAspect::from_name("tanks"), None);
-        assert_eq!(FluidAspect::from_name("fillratio"), None);
+        assert_eq!(
+            FluidAspect::from_name("totalamount"),
+            Some(FluidAspect::TotalAmount)
+        );
+        assert_eq!(
+            FluidAspect::from_name("capacity"),
+            Some(FluidAspect::Capacity)
+        );
+        assert_eq!(
+            FluidAspect::from_name("totalcapacity"),
+            Some(FluidAspect::TotalCapacity)
+        );
+        assert_eq!(FluidAspect::from_name("tanks"), Some(FluidAspect::Tanks));
+        assert_eq!(FluidAspect::from_name("full"), Some(FluidAspect::Full));
+        assert_eq!(FluidAspect::from_name("empty"), Some(FluidAspect::Empty));
+        assert_eq!(
+            FluidAspect::from_name("nonempty"),
+            Some(FluidAspect::NonEmpty)
+        );
+        assert_eq!(
+            FluidAspect::from_name("applicable"),
+            Some(FluidAspect::Applicable)
+        );
+        assert_eq!(
+            FluidAspect::from_name("fillratio"),
+            Some(FluidAspect::FillRatio)
+        );
+        assert_eq!(FluidAspect::from_name("fluidstacks"), None);
+        assert_eq!(FluidAspect::from_name("capacities"), None);
+        assert_eq!(FluidAspect::from_name("fluid"), None);
         assert_eq!(FluidAspect::from_name("none"), None);
     }
 
@@ -1209,15 +1351,62 @@ mod tests {
         // or absent tank; the exact millibuckets stay the readout, and only the redstone
         // level a cable network/work writer sees clamps to 0..15.
         assert_eq!(fluid_reading(FluidAspect::Amount, &[]), 0);
-        assert_eq!(fluid_reading(FluidAspect::Amount, &[0]), 0);
-        assert_eq!(fluid_reading(FluidAspect::Amount, &[7]), 7);
-        assert_eq!(fluid_reading(FluidAspect::Amount, &[333, 1000]), 333);
+        assert_eq!(fluid_reading(FluidAspect::Amount, &[(0, 0)]), 0);
+        assert_eq!(fluid_reading(FluidAspect::Amount, &[(7, 1000)]), 7);
+        assert_eq!(
+            fluid_reading(FluidAspect::Amount, &[(333, 1000), (1000, 1000)]),
+            333
+        );
         assert_eq!(fluid_redstone_level(0), 0);
         assert_eq!(fluid_redstone_level(7), 7);
         assert_eq!(fluid_redstone_level(15), 15);
         assert_eq!(fluid_redstone_level(333), 15);
         assert_eq!(fluid_redstone_level(1000), 15);
         assert_eq!(fluid_redstone_level(u64::MAX), 15);
+    }
+
+    #[test]
+    fn the_fluid_aspects_read_amounts_capacities_and_booleans_per_tank() {
+        // Upstream's remaining fluid aspects (Aspects.java:284-370) over the
+        // (amount, capacity) pairs the pin handler answers per tank.
+        let level1 = [(333, 1000)];
+        let full = [(1000, 1000)];
+        let empty = [(0, 0)];
+        let absent: [(u32, u32); 0] = [];
+        assert_eq!(fluid_reading(FluidAspect::TotalAmount, &level1), 333);
+        assert_eq!(
+            fluid_reading(FluidAspect::TotalAmount, &[(333, 1000), (1000, 1000)]),
+            1333
+        );
+        assert_eq!(
+            fluid_reading(FluidAspect::TotalAmount, &[(u32::MAX, 0), (1, 0)]),
+            u64::from(i32::MAX as u32)
+        );
+        assert_eq!(fluid_reading(FluidAspect::Capacity, &level1), 1000);
+        assert_eq!(fluid_reading(FluidAspect::Capacity, &empty), 0);
+        assert_eq!(
+            fluid_reading(FluidAspect::TotalCapacity, &[(333, 1000), (1, 500)]),
+            1500
+        );
+        assert_eq!(fluid_reading(FluidAspect::Tanks, &level1), 1);
+        assert_eq!(fluid_reading(FluidAspect::Tanks, &absent), 0);
+        // Booleans read 15/0: full needs capacity > 0 and amount == capacity.
+        assert_eq!(fluid_reading(FluidAspect::Full, &full), 15);
+        assert_eq!(fluid_reading(FluidAspect::Full, &level1), 0);
+        assert_eq!(fluid_reading(FluidAspect::Full, &empty), 0);
+        assert_eq!(fluid_reading(FluidAspect::Full, &absent), 0);
+        assert_eq!(fluid_reading(FluidAspect::Empty, &empty), 15);
+        assert_eq!(fluid_reading(FluidAspect::Empty, &absent), 15);
+        assert_eq!(fluid_reading(FluidAspect::Empty, &level1), 0);
+        assert_eq!(fluid_reading(FluidAspect::NonEmpty, &level1), 15);
+        assert_eq!(fluid_reading(FluidAspect::NonEmpty, &empty), 0);
+        assert_eq!(fluid_reading(FluidAspect::Applicable, &level1), 15);
+        assert_eq!(fluid_reading(FluidAspect::Applicable, &absent), 0);
+        // FillRatio channel clamp is round(ratio * 15) of tank 0's pair.
+        assert_eq!(fluid_reading(FluidAspect::FillRatio, &level1), 5);
+        assert_eq!(fluid_reading(FluidAspect::FillRatio, &full), 15);
+        assert_eq!(fluid_reading(FluidAspect::FillRatio, &empty), 0);
+        assert_eq!(fluid_reading(FluidAspect::FillRatio, &absent), 0);
     }
 
     #[test]

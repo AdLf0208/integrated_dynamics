@@ -29,9 +29,10 @@ use crate::runtime::{
     BATTERY_CAPACITY, COAL_BURN_TICKS, CoalGenerator, FACE_COUNT, FACE_NAMES, FluidAspect,
     GENERATOR_CAPACITY, GENERATOR_FE_PER_TICK, InventoryAspect, MachineAspect, Part, PartSlots,
     Pos, TypedValue, WorldAspect, WorldView, battery_energy_per_tick, channel_value,
-    collect_network, face_of_normal, fluid_reading, fluid_redstone_level, inventory_reading,
-    inventory_redstone_level, is_signal_source, machine_fill_ratio, machine_reading,
-    machine_redstone_level, neighbours, signal_for_face, status_for, world_reading,
+    collect_network, face_of_normal, fluid_fill_ratio, fluid_reading, fluid_redstone_level,
+    inventory_reading, inventory_redstone_level, is_signal_source, machine_fill_ratio,
+    machine_reading, machine_redstone_level, neighbours, signal_for_face, status_for,
+    world_reading,
 };
 use crate::{BATTERY, CABLE, CARD, GENERATOR, STORE};
 
@@ -412,25 +413,36 @@ fn fluid_aspect(host: &dyn Host, level: LevelRef, pos: Pos, face: usize) -> Flui
     }
 }
 
-/// The per-tank amounts of the tank at `target`, reached through `side` (the
-/// target's face toward the cable): upstream's fluid aspects read the
-/// `Capabilities.FluidHandler.BLOCK` of the target block on the part's side,
-/// and the pin answers the same tanks through its `FLUIDS` capability handler
-/// for the block (a mod block's tanks by side, a cauldron's one tank by
-/// position - water in thirds of a bucket). An absent tank contributes no
-/// amount, so the reading is 0, as upstream's empty handler reads.
-fn fluid_amounts(
+/// The per-tank (amount, capacity) pairs of the tank at `target`, reached
+/// through `side` (the target's face toward the cable): upstream's fluid
+/// aspects read the `Capabilities.FluidHandler.BLOCK` of the target block on
+/// the part's side, and the pin answers the same tanks through its `FLUIDS`
+/// capability handler for the block (a mod block's tanks by side, a
+/// cauldron's one tank by position - water in thirds of a bucket). The pin's
+/// capacity read is resource-relative (`capacity(index, &resource)`), so a
+/// tank holding fluid answers its capacity for that fluid and an empty tank,
+/// which has no resource to ask with, reads capacity 0 here (the gate log's
+/// stated scope; upstream's resource-independent read would give the
+/// declared maximum). An absent handler contributes no tanks, so readings
+/// are 0, as upstream's empty handler reads.
+fn fluid_tanks(
     host: &mut dyn ServerHost,
     level: LevelRef,
     target: Pos,
     side: Direction,
-) -> Vec<u32> {
+) -> Vec<(u32, u32)> {
     let Some(handler) = level.capability(&mut *host, &FLUIDS, target, Some(side)) else {
         return Vec::new();
     };
     let size = handler.size(&mut *host);
     (0..size)
-        .map(|tank| handler.amount(&mut *host, tank))
+        .map(|tank| {
+            let amount = handler.amount(&mut *host, tank);
+            let capacity = handler
+                .resource(&mut *host, tank)
+                .map_or(0, |resource| handler.capacity(&mut *host, tank, &resource));
+            (amount, capacity)
+        })
         .collect()
 }
 
@@ -951,9 +963,9 @@ pub(crate) fn on_level_tick_post(host: &mut dyn ServerHost, level: LevelRef) {
                     let target = neighbours(pos)[face];
                     let aspect = fluid_aspect(&*host, level, pos, face);
                     let side = Direction::ALL[face].opposite();
-                    let amounts = fluid_amounts(&mut *host, level, target, side);
+                    let tanks = fluid_tanks(&mut *host, level, target, side);
                     readings.push(i32::from(fluid_redstone_level(fluid_reading(
-                        aspect, &amounts,
+                        aspect, &tanks,
                     ))));
                 }
                 // A machine reader samples the storage on its own face through
@@ -1902,13 +1914,18 @@ fn fluids_line(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, parts: Part
             let target = neighbours(pos)[face];
             let side = Direction::ALL[face].opposite();
             let aspect = fluid_aspect(&*host, level, pos, face);
-            let amounts = fluid_amounts(&mut *host, level, target, side);
-            format!(
-                "{}={}:{}",
-                FACE_NAMES[face],
-                aspect.name(),
-                fluid_reading(aspect, &amounts)
-            )
+            let tanks = fluid_tanks(&mut *host, level, target, side);
+            // `fillratio` is upstream's double: its exact quotient is the
+            // readout (see slice 11's machine fillratio), while
+            // `fluid_reading` carries only the channel clamp.
+            let value = match aspect {
+                FluidAspect::FillRatio => {
+                    let (amount, capacity) = tanks.first().copied().unwrap_or((0, 0));
+                    format!("{}", fluid_fill_ratio(amount, capacity))
+                }
+                _ => format!("{}", fluid_reading(aspect, &tanks)),
+            };
+            format!("{}={}:{}", FACE_NAMES[face], aspect.name(), value)
         })
         .collect::<Vec<_>>()
         .join(",")

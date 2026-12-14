@@ -56,11 +56,13 @@
 #     Reader item places it; an uncarried inventory aspect is refused.
 #  V  a Fluid Reader facing a water cauldron reads its exact amount
 #     (`fluids east=amount:N` millibuckets, unclamped) into the cable channel
-#     (clamped 0..15): an empty cauldron reads 0 (the differential), level 1
-#     reads 333 exact with the channel/probe clamped to 15, level 3 reads
-#     1000 exact with the channel/probe clamped to 15; right-clicking a cable
-#     face with the Fluid Reader item places it; the `amount` aspect is
-#     selected and an uncarried fluid aspect (`totalamount`) is refused.
+#     (clamped 0..15): an empty cauldron reads 0 (the differential) with the
+#     booleans exact (`empty`/`applicable` 15, `nonempty`/`full` 0, `tanks`
+#     1, `fillratio` 0); level 1 reads 333 exact, `capacity`/`totalcapacity`
+#     1000 exact and `fillratio:0.333` exact with the channel at its analog
+#     clamp 5; level 3 reads 1000 exact with `full` 15 and `fillratio:1`;
+#     right-clicking a cable face with the Fluid Reader item places it; an
+#     uncarried fluid aspect (`fluidstacks`) is refused.
 #  W  a Machine Reader facing an Energy Battery reads its exact stored FE
 #     (`energies east=amount:N`, unclamped) into the cable channel (clamped
 #     0..15): an empty battery reads 0 (the differential), a battery charged
@@ -147,6 +149,7 @@ EXPECT_TYPED=${EXPECT_TYPED:-7}
 EXPECT_LONG=${EXPECT_LONG:-3000000000}
 EXPECT_INV=${EXPECT_INV:-7}
 EXPECT_FLUID=${EXPECT_FLUID:-333}
+EXPECT_RATIO_FLUID=${EXPECT_RATIO_FLUID:-0.333}
 EXPECT_ENERGY=${EXPECT_ENERGY:-500000}
 EXPECT_GEN=${EXPECT_GEN:-32000}
 EXPECT_CAP_BATT=${EXPECT_CAP_BATT:-1000000}
@@ -161,6 +164,7 @@ case "$SELFTEST" in
     L|l) EXPECT_LONG=2999999999 ;; # the Variable Store holds 3000000000; T must fail
     I|i) EXPECT_INV=8 ;;          # the chest holds 7 items; U must fail
     F|f) EXPECT_FLUID=334 ;;      # the cauldron holds 333 mB; V must fail
+    G|g) EXPECT_RATIO_FLUID=0.334 ;; # level 1 reads fillratio 0.333; V's ratio check must fail
     E|e) EXPECT_ENERGY=500001 ;;  # the battery holds 500000 FE; W must fail
     C|c) EXPECT_GEN=32020 ;;      # one coal generates 32000 FE; X must fail
     K|k) EXPECT_CAP_BATT=1000001 ;; # the battery capacity is 1000000; W's capacity check must fail
@@ -378,6 +382,42 @@ flu_exact() { # parse the exact amount (`east=amount:1000`) from the newest flui
 
 expect_flu() { # expect_flu EXPECTED LABEL
     [ "$FLU_AMOUNT" = "$1" ] || fail "$2: the exact fluid amount is $FLU_AMOUNT, expected $1"
+}
+
+flu_aspect_select() { # flu_aspect_select X Y Z FACE NAME LABEL
+    say "integrateddynamics aspect $1 $2 $3 $4 $5"
+    ctl wait 12 >/dev/null
+    local reply
+    reply=$(newest '\): aspect ')
+    echo "  ${reply:-no aspect reply}" >&2
+    case "$reply" in
+        *"aspect $5"*) ;;
+        *) fail "$6: the aspect command did not report $5: ${reply:-no reply}" ;;
+    esac
+}
+
+flu_value() { # flu_value NAME: parse `east=NAME:N` from the newest fluids line
+    local line
+    line=$(newest 'fluids ')
+    FLU_VALUE=$(sed -n "s/.*east=$1:\([0-9][0-9]*\).*/\1/p" <<<"${line:-}")
+    echo "  ${line:-no fluids reply}" >&2
+    [ -n "$FLU_VALUE" ] || fail "the fluids $1 readout did not parse: ${line:-no reply}"
+}
+
+expect_flu_value() { # expect_flu_value EXPECTED LABEL NAME
+    [ "$FLU_VALUE" = "$1" ] || fail "$2: the exact $3 fluid reading is $FLU_VALUE, expected $1"
+}
+
+flu_ratio() { # parse the exact fillratio (`east=fillratio:0.333`) from the newest fluids line
+    local line
+    line=$(newest 'fluids ')
+    FLU_RATIO=$(sed -n 's/.*east=fillratio:\([0-9][0-9.]*\).*/\1/p' <<<"${line:-}")
+    echo "  ${line:-no fluids reply}" >&2
+    [ -n "$FLU_RATIO" ] || fail "the fluids fillratio readout did not parse: ${line:-no reply}"
+}
+
+expect_flu_ratio() { # expect_flu_ratio EXPECTED LABEL
+    [ "$FLU_RATIO" = "$1" ] || fail "$2: the exact fluid fillratio is $FLU_RATIO, expected $1"
 }
 
 # Energy-local helpers (slice 7): the Energy Battery the Machine Reader
@@ -860,8 +900,73 @@ run() {
         *east=amount*) ;;
         *) fail "V: the info aspects line does not report east=amount: ${flu_aspects:-no reply}" ;;
     esac
+    flu_aspect_select $((XF - 1)) $YF $ZF east empty "V (empty boolean)"
+    info $((XF - 1)) $YF $ZF
+    expect_value 15 active "V (empty boolean channel)"
+    flu_value empty
+    expect_flu_value 15 "V (empty boolean exact)" empty
+    probe $((XF - 3)) $YF $ZF
+    [ "$PROBE_VALUE" = "15" ] || fail "V: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XF - 3)) $YF $ZF "V (empty boolean)"
+    flu_aspect_select $((XF - 1)) $YF $ZF east nonempty "V (empty nonempty)"
+    info $((XF - 1)) $YF $ZF
+    expect_value 0 inactive "V (empty nonempty channel)"
+    flu_value nonempty
+    expect_flu_value 0 "V (empty nonempty exact)" nonempty
+    lamp_dark $((XF - 3)) $YF $ZF "V (empty nonempty)"
+    flu_aspect_select $((XF - 1)) $YF $ZF east full "V (empty full)"
+    info $((XF - 1)) $YF $ZF
+    expect_value 0 inactive "V (empty full channel)"
+    flu_value full
+    expect_flu_value 0 "V (empty full exact)" full
+    lamp_dark $((XF - 3)) $YF $ZF "V (empty full)"
+    flu_aspect_select $((XF - 1)) $YF $ZF east applicable "V (empty applicable)"
+    info $((XF - 1)) $YF $ZF
+    expect_value 15 active "V (empty applicable channel)"
+    flu_value applicable
+    expect_flu_value 15 "V (empty applicable exact)" applicable
+    lamp_lit $((XF - 3)) $YF $ZF "V (empty applicable)"
+    flu_aspect_select $((XF - 1)) $YF $ZF east tanks "V (tank count)"
+    info $((XF - 1)) $YF $ZF
+    expect_value 1 active "V (tank count channel)"
+    flu_value tanks
+    expect_flu_value 1 "V (tank count exact)" tanks
+    probe $((XF - 3)) $YF $ZF
+    [ "$PROBE_VALUE" = "1" ] || fail "V: the probe at the lamp reads $PROBE_VALUE, expected 1"
+    flu_aspect_select $((XF - 1)) $YF $ZF east totalamount "V (empty totalamount)"
+    info $((XF - 1)) $YF $ZF
+    expect_value 0 inactive "V (empty totalamount channel)"
+    flu_value totalamount
+    expect_flu_value 0 "V (empty totalamount exact)" totalamount
+    lamp_dark $((XF - 3)) $YF $ZF "V (empty totalamount)"
+    flu_aspect_select $((XF - 1)) $YF $ZF east fillratio "V (empty fillratio)"
+    info $((XF - 1)) $YF $ZF
+    expect_value 0 inactive "V (empty fillratio channel)"
+    flu_ratio
+    expect_flu_ratio 0 "V (empty fillratio exact)"
+    lamp_dark $((XF - 3)) $YF $ZF "V (empty fillratio)"
     set_block "$XF" $YF $ZF "minecraft:water_cauldron[level=1]"
     ctl wait 10 >/dev/null
+    info $((XF - 1)) $YF $ZF
+    expect_value 5 active "V (level 1 fillratio channel)"
+    flu_ratio
+    expect_flu_ratio "$EXPECT_RATIO_FLUID" "V (level 1 fillratio exact)"
+    probe $((XF - 3)) $YF $ZF
+    [ "$PROBE_VALUE" = "5" ] || fail "V: the probe at the lamp reads $PROBE_VALUE, expected 5"
+    lamp_lit $((XF - 3)) $YF $ZF "V (level 1 fillratio)"
+    flu_aspect_select $((XF - 1)) $YF $ZF east capacity "V (level 1 capacity)"
+    info $((XF - 1)) $YF $ZF
+    expect_value 15 active "V (level 1 capacity channel)"
+    flu_value capacity
+    expect_flu_value 1000 "V (level 1 capacity exact)" capacity
+    probe $((XF - 3)) $YF $ZF
+    [ "$PROBE_VALUE" = "15" ] || fail "V: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XF - 3)) $YF $ZF "V (level 1 capacity)"
+    flu_aspect_select $((XF - 1)) $YF $ZF east totalcapacity "V (level 1 totalcapacity)"
+    info $((XF - 1)) $YF $ZF
+    flu_value totalcapacity
+    expect_flu_value 1000 "V (level 1 totalcapacity exact)" totalcapacity
+    flu_aspect_select $((XF - 1)) $YF $ZF east amount "V (level 1 amount)"
     info $((XF - 1)) $YF $ZF
     expect_value 15 active "V (333 mB clamped channel)"
     flu_exact
@@ -869,32 +974,50 @@ run() {
     probe $((XF - 3)) $YF $ZF
     [ "$PROBE_VALUE" = "15" ] || fail "V: the probe at the lamp reads $PROBE_VALUE, expected 15"
     lamp_lit $((XF - 3)) $YF $ZF "V (level 1)"
+    flu_aspect_select $((XF - 1)) $YF $ZF east nonempty "V (level 1 nonempty)"
+    info $((XF - 1)) $YF $ZF
+    expect_value 15 active "V (level 1 nonempty channel)"
+    flu_value nonempty
+    expect_flu_value 15 "V (level 1 nonempty exact)" nonempty
+    lamp_lit $((XF - 3)) $YF $ZF "V (level 1 nonempty)"
     set_block "$XF" $YF $ZF "minecraft:water_cauldron[level=3]"
     ctl wait 10 >/dev/null
     info $((XF - 1)) $YF $ZF
     expect_value 15 active "V (1000 mB clamped channel)"
+    flu_value nonempty
+    expect_flu_value 15 "V (level 3 nonempty exact)" nonempty
+    flu_aspect_select $((XF - 1)) $YF $ZF east amount "V (level 3 amount)"
+    info $((XF - 1)) $YF $ZF
+    expect_value 15 active "V (1000 mB amount channel)"
     flu_exact
     expect_flu 1000 "V (level 3 exact)"
     probe $((XF - 3)) $YF $ZF
     [ "$PROBE_VALUE" = "15" ] || fail "V: the probe at the lamp reads $PROBE_VALUE, expected 15"
     lamp_lit $((XF - 3)) $YF $ZF "V (level 3)"
+    flu_aspect_select $((XF - 1)) $YF $ZF east full "V (level 3 full)"
+    info $((XF - 1)) $YF $ZF
+    expect_value 15 active "V (level 3 full channel)"
+    flu_value full
+    expect_flu_value 15 "V (level 3 full exact)" full
+    lamp_lit $((XF - 3)) $YF $ZF "V (level 3 full)"
+    flu_aspect_select $((XF - 1)) $YF $ZF east fillratio "V (level 3 fillratio)"
+    info $((XF - 1)) $YF $ZF
+    expect_value 15 active "V (level 3 fillratio channel)"
+    flu_ratio
+    expect_flu_ratio 1 "V (level 3 fillratio exact)"
+    lamp_lit $((XF - 3)) $YF $ZF "V (level 3 fillratio)"
     set_block "$XF" $YF $ZF "minecraft:cauldron"
     ctl wait 10 >/dev/null
     info $((XF - 1)) $YF $ZF
     expect_value 0 inactive "V (emptied cauldron channel)"
+    flu_ratio
+    expect_flu_ratio 0 "V (emptied cauldron fillratio exact)"
+    lamp_dark $((XF - 3)) $YF $ZF "V (emptied cauldron)"
+    flu_aspect_select $((XF - 1)) $YF $ZF east amount "V (amount reselected)"
+    info $((XF - 1)) $YF $ZF
     flu_exact
     expect_flu 0 "V (emptied cauldron exact)"
-    lamp_dark $((XF - 3)) $YF $ZF "V (emptied cauldron)"
-    say "integrateddynamics aspect $((XF - 1)) $YF $ZF east amount"
-    ctl wait 8 >/dev/null
-    local flu_reply
-    flu_reply=$(newest '\): aspect ')
-    echo "  ${flu_reply:-no aspect reply}" >&2
-    case "$flu_reply" in
-        *"aspect amount"*) ;;
-        *) fail "V: the aspect command did not report amount: ${flu_reply:-no reply}" ;;
-    esac
-    say "integrateddynamics aspect $((XF - 1)) $YF $ZF east totalamount"
+    say "integrateddynamics aspect $((XF - 1)) $YF $ZF east fluidstacks"
     ctl wait 12 >/dev/null
     local flu_refusal
     flu_refusal=$(newest 'unknown aspect')
