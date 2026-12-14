@@ -1,4 +1,4 @@
-# Integrated Dynamics → Horizon (slices 1–6)
+# Integrated Dynamics → Horizon (slices 1–7)
 
 A Horizon port of **Integrated Dynamics 1.38.2** (`CyclopsMC/IntegratedDynamics`,
 **MIT**), Minecraft 1.21.1 NeoForge, from the exact ATM10 pack jar.
@@ -34,13 +34,21 @@ empty or absent container reads 0.
 tank 0 of the tank on its face (upstream's `amount` aspect) — the exact
 millibuckets read back in `/integrateddynamics info` (`fluids east=amount:N`)
 while the cable channel and every writer emit it clamped to 0..15, and an
-empty or absent tank reads 0. Energy amounts stay unported: upstream reads
-them through the Machine Reader, and no energy store exists in this package
-yet.
+empty or absent tank reads 0.
+
+**Slice 7 adds the Energy Battery and the Machine Reader:** an Energy Battery
+block stores FE in a declared energy buffer (upstream's 1,000,000 FE default,
+charged through the pin's energy capability), and a Machine Reader part reads
+the stored amount on its face (upstream's `amount` aspect) — the exact FE
+reads back in `/integrateddynamics info` (`energies east=amount:N`) while the
+cable channel and every writer emit it clamped to 0..15, and an empty battery
+reads 0. The Machine Reader is saved in the cable's block entity rather than
+a blockstate value (a seventh part value on six faces would exceed the pin's
+block-state limit), so it has no part model on the cable yet.
 
 What is not here: the logic programmer, materializer, proxy, delay, every other
 typed value (string, list, double, NBT, operators), the other part families,
-the machines, the menril resource chain beyond the crystallized chunk the
+the remaining machines, the menril resource chain beyond the crystallized chunk the
 cable recipe needs, screens, energy consumption and the multipart cable
 renderer. See `notes.md` for the slice boundary and the gaps.
 
@@ -50,7 +58,7 @@ One flat `.hmod` (Horizon mod API 0.2), content and code together:
 
 ```text
 integrateddynamics.hmod
-  horizon-mod.toml   the manifest and the only identity (0.2.6)
+  horizon-mod.toml   the manifest and the only identity (0.2.7)
   Cargo.toml         horizon-mod-api from .horizon/sdk/ (fetched, never shipped)
   src/lib.rs         the one #[mod_api::horizon_mod] impl Hooks + the cable's Parts
   src/runtime.rs     the pure cable and World Reader rules

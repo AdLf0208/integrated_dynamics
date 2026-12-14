@@ -40,6 +40,10 @@ pub enum Part {
     /// A Fluid Reader: samples the fluid amount of the tank on its face into
     /// the channel.
     FluidReader,
+    /// A Machine Reader: samples the stored energy of the machine on its face
+    /// into the channel. Slice 7 stores this part in the cable's saved
+    /// compound, not a blockstate value (see the census in `notes.md`).
+    MachineReader,
 }
 
 impl Part {
@@ -52,6 +56,7 @@ impl Part {
             "world_reader" => Some(Part::WorldReader),
             "inventory_reader" => Some(Part::InventoryReader),
             "fluid_reader" => Some(Part::FluidReader),
+            "machine_reader" => Some(Part::MachineReader),
             _ => None,
         }
     }
@@ -65,6 +70,7 @@ impl Part {
             Part::WorldReader => "world_reader",
             Part::InventoryReader => "inventory_reader",
             Part::FluidReader => "fluid_reader",
+            Part::MachineReader => "machine_reader",
         }
     }
 }
@@ -151,6 +157,15 @@ impl PartSlots {
             .iter()
             .enumerate()
             .filter(|(_, part)| **part == Part::FluidReader)
+            .map(|(face, _)| face)
+    }
+
+    /// The faces carrying a machine reader, in face order.
+    pub fn machine_reader_faces(&self) -> impl Iterator<Item = usize> {
+        self.0
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| **part == Part::MachineReader)
             .map(|(face, _)| face)
     }
 
@@ -364,6 +379,68 @@ pub fn fluid_reading(aspect: FluidAspect, tank_amounts: &[u32]) -> u64 {
 /// through vanilla's signal (the exact amount stays the readout).
 pub fn fluid_redstone_level(amount: u64) -> u8 {
     amount.min(15) as u8
+}
+
+/// A Machine Reader aspect: the part of upstream's `Aspects.Read.Machine` energy
+/// family this slice carries. Upstream registers the energy aspects on the
+/// Machine Reader part (`PartTypeMachineReader`): `amount` and `capacity`
+/// integers, a `fillratio` double, and eight booleans (`isenergy`, `isreceiver`,
+/// `isprovider`, `canextract`, `caninsert`, `isfull`, `isempty`, `isnonempty`).
+/// This slice carries the brief's minimum, `amount` - the target storage's
+/// stored energy, 0 when no storage answers on the part's side. `capacity` and
+/// `fillratio` stay refused by name; the booleans are not ported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineAspect {
+    /// `read.integer.fe.amount`: the stored energy of the storage on the
+    /// part's face (0 for an absent storage).
+    Amount,
+}
+
+impl MachineAspect {
+    /// Every aspect this slice carries, in the order `info` lists them.
+    pub const ALL: [MachineAspect; 1] = [MachineAspect::Amount];
+
+    /// The aspect a saved aspect name selects; `None` for a name this slice does
+    /// not carry (including `none`, a face that never had one chosen).
+    pub fn from_name(name: &str) -> Option<MachineAspect> {
+        match name {
+            "amount" => Some(MachineAspect::Amount),
+            _ => None,
+        }
+    }
+
+    /// The saved name of this aspect (the cable's `aspect_<face>` value).
+    pub fn name(self) -> &'static str {
+        match self {
+            MachineAspect::Amount => "amount",
+        }
+    }
+}
+
+/// The exact reading a Machine Reader aspect takes from the storage on its
+/// face: upstream's stored energy (its `IEnergyStorage.getEnergyStored()`).
+pub fn machine_reading(aspect: MachineAspect, stored: u32) -> u64 {
+    match aspect {
+        MachineAspect::Amount => u64::from(stored),
+    }
+}
+
+/// The redstone level an exact energy reading gives a cable network: the
+/// amount clamped to 0..15, as upstream's integer-to-redstone conversion reads
+/// through vanilla's signal (the exact amount stays the readout).
+pub fn machine_redstone_level(amount: u64) -> u8 {
+    amount.min(15) as u8
+}
+
+/// The Energy Battery's default capacity in FE (upstream
+/// `BlockEnergyBatteryConfig.capacity`).
+pub const BATTERY_CAPACITY: i32 = 1_000_000;
+
+/// The most energy an Energy Battery releases in one call at `capacity`:
+/// upstream's `getEnergyPerTick` - `max(capacity / 2000, 2000)`
+/// (`BlockEnergyBatteryConfig.energyRateCapacityFraction` / `minEnergyRate`).
+pub fn battery_energy_per_tick(capacity: i32) -> i32 {
+    (capacity / 2_000).max(2_000)
 }
 
 /// One typed value held by a Variable Store: the minimum of upstream's typed
@@ -988,5 +1065,84 @@ mod tests {
         assert_eq!(inventory_redstone_level(15), 15);
         assert_eq!(inventory_redstone_level(20), 15);
         assert_eq!(inventory_redstone_level(u64::MAX), 15);
+    }
+
+    #[test]
+    fn a_machine_reader_is_a_known_part() {
+        // Upstream's `PartTypeMachineReader` is placed like any other part item; the
+        // cable must name it, or the item click cannot place one. (Slice 7 stores it
+        // in the cable's saved compound, not a blockstate value: a seventh enum value
+        // on six faces is 117,649 states, over the pin's 65,536-state block limit.)
+        assert!(
+            Part::from_name("machine_reader").is_some(),
+            "the cable must accept a machine reader"
+        );
+        assert_eq!(
+            Part::from_name("machine_reader").map(Part::name),
+            Some("machine_reader")
+        );
+    }
+
+    #[test]
+    fn a_machine_reader_keeps_its_cable_active_and_lists_its_face() {
+        // `status_for` counts any carried part; a machine reader is a part too, and the
+        // recompute must find only its own faces (never sampling them as another reader).
+        let parts = PartSlots::new()
+            .with(2, Part::MachineReader)
+            .with(3, Part::Reader)
+            .with(5, Part::MachineReader);
+        assert_eq!(
+            status_for(PartSlots::new().with(2, Part::MachineReader), 12),
+            Status::Active,
+            "a cable carrying only a machine reader still has a part"
+        );
+        assert_eq!(parts.machine_reader_faces().collect::<Vec<_>>(), vec![2, 5]);
+        assert_eq!(parts.reader_faces().collect::<Vec<_>>(), vec![3]);
+        assert!(parts.has_part());
+    }
+
+    #[test]
+    fn the_machine_amount_aspect_round_trips_its_name() {
+        // Slice 7 carries upstream's INTEGER_ENERGYSTORED (`Aspects.Read.Machine`,
+        // property `amount`); the capacity/fillratio aspects do not parse here.
+        assert_eq!(MachineAspect::ALL, [MachineAspect::Amount]);
+        assert_eq!(
+            MachineAspect::from_name("amount"),
+            Some(MachineAspect::Amount)
+        );
+        assert_eq!(MachineAspect::Amount.name(), "amount");
+        assert_eq!(MachineAspect::from_name("capacity"), None);
+        assert_eq!(MachineAspect::from_name("fillratio"), None);
+        assert_eq!(MachineAspect::from_name("none"), None);
+    }
+
+    #[test]
+    fn a_stored_energy_amount_is_exact_and_clamps_to_the_channel() {
+        // Upstream's amount aspect reads the target storage's stored energy (0 for an
+        // absent storage); the exact FE stays the readout, and only the redstone level
+        // a cable network sees clamps to 0..15.
+        assert_eq!(machine_reading(MachineAspect::Amount, 0), 0);
+        assert_eq!(machine_reading(MachineAspect::Amount, 7), 7);
+        assert_eq!(machine_reading(MachineAspect::Amount, 500_000), 500_000);
+        assert_eq!(
+            machine_reading(MachineAspect::Amount, u32::MAX),
+            u64::from(u32::MAX)
+        );
+        assert_eq!(machine_redstone_level(0), 0);
+        assert_eq!(machine_redstone_level(7), 7);
+        assert_eq!(machine_redstone_level(15), 15);
+        assert_eq!(machine_redstone_level(500_000), 15);
+        assert_eq!(machine_redstone_level(u64::MAX), 15);
+    }
+
+    #[test]
+    fn the_energy_battery_buffer_matches_upstream_defaults() {
+        // Upstream defaults (BlockEnergyBatteryConfig): capacity 1,000,000 FE, and an
+        // extract/release rate of max(capacity / 2000, 2000) FE per call - 2,000 at the
+        // default capacity. receiveEnergy has no per-call limit beyond the room left.
+        assert_eq!(BATTERY_CAPACITY, 1_000_000);
+        assert_eq!(battery_energy_per_tick(BATTERY_CAPACITY), 2_000);
+        assert_eq!(battery_energy_per_tick(8_000_000), 4_000);
+        assert_eq!(battery_energy_per_tick(0), 2_000);
     }
 }

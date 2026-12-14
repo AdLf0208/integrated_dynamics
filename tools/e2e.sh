@@ -61,6 +61,14 @@
 #     1000 exact with the channel/probe clamped to 15; right-clicking a cable
 #     face with the Fluid Reader item places it; the `amount` aspect is
 #     selected and an uncarried fluid aspect (`totalamount`) is refused.
+#  W  a Machine Reader facing an Energy Battery reads its exact stored FE
+#     (`energies east=amount:N`, unclamped) into the cable channel (clamped
+#     0..15): an empty battery reads 0 (the differential), a battery charged
+#     through the ENERGY capability to 500000 reads exact 500000 with the
+#     channel/probe clamped to 15, and an over-capacity charge clamps to the
+#     1,000,000 capacity; right-clicking a cable face with the Machine
+#     Reader item places it; the `amount` aspect is selected and an
+#     uncarried machine aspect (`capacity`) is refused.
 #
 # SELFTEST=1 flips phase H's expected light level (the World Reader gives 15, the
 # run demands 14): the new family's assertion must FAIL. SELFTEST=A does the same
@@ -71,6 +79,8 @@
 # phase U's expected count (the chest holds 7, the run demands 8): the
 # inventory family's assertion must FAIL. SELFTEST=F flips phase V's expected
 # amount (the cauldron holds 333, the run demands 334): the fluid family's
+# assertion must FAIL. SELFTEST=E flips phase W's expected charge (the
+# battery holds 500000, the run demands 500001): the energy family's
 # assertion must FAIL.
 set -Eeuo pipefail
 export LC_ALL=C
@@ -101,6 +111,7 @@ EXPECT_TYPED=${EXPECT_TYPED:-7}
 EXPECT_LONG=${EXPECT_LONG:-3000000000}
 EXPECT_INV=${EXPECT_INV:-7}
 EXPECT_FLUID=${EXPECT_FLUID:-333}
+EXPECT_ENERGY=${EXPECT_ENERGY:-500000}
 case "$SELFTEST" in
     1) EXPECT_WORLD_LIGHT=14 ;;   # the World Reader reads 15; H must fail
     A|a) EXPECT_A=14 ;;           # the Redstone Reader reads 15; A must fail
@@ -108,6 +119,7 @@ case "$SELFTEST" in
     L|l) EXPECT_LONG=2999999999 ;; # the Variable Store holds 3000000000; T must fail
     I|i) EXPECT_INV=8 ;;          # the chest holds 7 items; U must fail
     F|f) EXPECT_FLUID=334 ;;      # the cauldron holds 333 mB; V must fail
+    E|e) EXPECT_ENERGY=500001 ;;  # the battery holds 500000 FE; W must fail
 esac
 
 [ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL (run launcher-game.sh env <mod>)" >&2; exit 1; }
@@ -318,6 +330,38 @@ flu_exact() { # parse the exact amount (`east=amount:1000`) from the newest flui
 
 expect_flu() { # expect_flu EXPECTED LABEL
     [ "$FLU_AMOUNT" = "$1" ] || fail "$2: the exact fluid amount is $FLU_AMOUNT, expected $1"
+}
+
+# Energy-local helpers (slice 7): the Energy Battery the Machine Reader
+# faces, in the End at XE/YE/ZE; its reader cable is one west of it.
+XE=$((X0 + 10))
+YE=$Y
+ZE=-13
+ene_exact() { # parse the exact stored FE (`east=amount:500000`) from the newest energies line
+    local line
+    line=$(newest 'energies ')
+    ENE_AMOUNT=$(sed -n 's/.*east=amount:\([0-9][0-9]*\).*/\1/p' <<<"${line:-}")
+    echo "  ${line:-no energies reply}" >&2
+    [ -n "$ENE_AMOUNT" ] || fail "the energies readout did not parse: ${line:-no reply}"
+}
+
+expect_ene() { # expect_ene EXPECTED LABEL
+    [ "$ENE_AMOUNT" = "$1" ] || fail "$2: the exact stored energy is $ENE_AMOUNT, expected $1"
+}
+
+batt_exact() { # parse the battery's stored FE (`Energy Battery ...: energy N`)
+    local line
+    line=$(newest ': energy ')
+    BAT_ENERGY=$(sed -n 's/.*: energy \([0-9][0-9]*\).*/\1/p' <<<"${line:-}")
+    echo "  ${line:-no battery reply}" >&2
+    [ -n "$BAT_ENERGY" ] || fail "the battery readout did not parse: ${line:-no reply}"
+}
+
+batt_charge() { # batt_charge AMOUNT EXPECTED LABEL: insert, then parse the stored reply
+    say "integrateddynamics battery $XE $YE $ZE $1"
+    ctl wait 12 >/dev/null
+    batt_exact
+    [ "$BAT_ENERGY" = "$2" ] || fail "$3: the battery holds $BAT_ENERGY, expected $2"
 }
 
 expect_value() { # expect_value VALUE STATUS LABEL
@@ -763,6 +807,108 @@ run() {
         *) fail "the right click did not place the fluid reader on the west face: ${flu_parts:-no reply}" ;;
     esac
 
+    echo "== W: a Machine Reader reads an Energy Battery's exact stored FE (channel clamped) =="
+    set_block $((XE - 3)) $YE $ZE "minecraft:redstone_lamp"
+    set_block $((XE - 2)) $YE $ZE "integrateddynamics:cable[part_west=writer]"
+    set_block $((XE - 1)) $YE $ZE "integrateddynamics:cable"
+    set_block "$XE" $YE $ZE "integrateddynamics:energy_battery"
+    ctl wait 10 >/dev/null
+    part_cmd $((XE - 1)) $YE $ZE east machine_reader
+    ctl wait 10 >/dev/null
+    info $((XE - 1)) $YE $ZE
+    expect_value 0 inactive "W (empty battery channel)"
+    ene_exact
+    expect_ene 0 "W (empty battery differential)"
+    local ene_aspects
+    ene_aspects=$(newest 'aspects ')
+    echo "  ${ene_aspects:-no aspects line}" >&2
+    case "$ene_aspects" in
+        *east=amount*) ;;
+        *) fail "W: the info aspects line does not report east=amount: ${ene_aspects:-no reply}" ;;
+    esac
+    probe $((XE - 3)) $YE $ZE
+    [ "$PROBE_VALUE" = "0" ] || fail "W: the probe at the lamp reads $PROBE_VALUE, expected 0"
+    lamp_dark $((XE - 3)) $YE $ZE "W (empty battery)"
+    say "integrateddynamics info $XE $YE $ZE"
+    ctl wait 12 >/dev/null
+    batt_exact
+    [ "$BAT_ENERGY" = "0" ] || fail "W: a fresh battery holds $BAT_ENERGY, expected 0"
+    batt_charge 500000 "$EXPECT_ENERGY" "W (charged battery)"
+    ctl wait 10 >/dev/null
+    info $((XE - 1)) $YE $ZE
+    expect_value 15 active "W (500000 FE clamped channel)"
+    ene_exact
+    expect_ene "$EXPECT_ENERGY" "W (charged exact)"
+    probe $((XE - 3)) $YE $ZE
+    [ "$PROBE_VALUE" = "15" ] || fail "W: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XE - 3)) $YE $ZE "W (charged)"
+    batt_charge 2000000 1000000 "W (over-capacity clamp)"
+    ctl wait 10 >/dev/null
+    info $((XE - 1)) $YE $ZE
+    expect_value 15 active "W (capacity clamped channel)"
+    ene_exact
+    expect_ene 1000000 "W (capacity exact)"
+    probe $((XE - 3)) $YE $ZE
+    [ "$PROBE_VALUE" = "15" ] || fail "W: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XE - 3)) $YE $ZE "W (capacity)"
+    say "integrateddynamics aspect $((XE - 1)) $YE $ZE east amount"
+    ctl wait 8 >/dev/null
+    local ene_reply
+    ene_reply=$(newest '\): aspect ')
+    echo "  ${ene_reply:-no aspect reply}" >&2
+    case "$ene_reply" in
+        *"aspect amount"*) ;;
+        *) fail "W: the aspect command did not report amount: ${ene_reply:-no reply}" ;;
+    esac
+    say "integrateddynamics aspect $((XE - 1)) $YE $ZE east capacity"
+    ctl wait 12 >/dev/null
+    local ene_refusal
+    ene_refusal=$(newest 'unknown aspect')
+    case "$ene_refusal" in
+        *unknown\ aspect*) echo "  $ene_refusal" >&2 ;;
+        *) fail "W: an uncarried machine aspect was not refused: ${ene_refusal:-no reply}" ;;
+    esac
+    say "integrateddynamics battery $((XE - 1)) $YE $ZE 100"
+    ctl wait 12 >/dev/null
+    local batt_refusal
+    batt_refusal=$(newest 'no Energy Battery')
+    case "$batt_refusal" in
+        *"no Energy Battery there"*) echo "  $batt_refusal" >&2 ;;
+        *) fail "W: charging a cable was not refused: ${batt_refusal:-no reply}" ;;
+    esac
+    say "integrateddynamics battery $XE $YE $ZE lots"
+    ctl wait 12 >/dev/null
+    batt_refusal=$(newest 'invalid energy battery charge')
+    case "$batt_refusal" in
+        *"invalid energy battery charge"*) echo "  $batt_refusal" >&2 ;;
+        *) fail "W: an invalid charge was not refused: ${batt_refusal:-no reply}" ;;
+    esac
+    say "integrateddynamics info $XE $YE $ZE"
+    ctl wait 12 >/dev/null
+    batt_exact
+    [ "$BAT_ENERGY" = "1000000" ] || fail "W: the refusals changed the battery to $BAT_ENERGY, expected 1000000"
+    echo "== W2: right-clicking a cable face with the Machine Reader item places it =="
+    set_block $((XE - 1)) $((Y + 1)) $((ZE + 3)) "integrateddynamics:cable"
+    ctl command "item replace entity @s hotbar.0 with integrateddynamics:part_machine_reader 2" >/dev/null
+    ctl select 1 >/dev/null
+    ctl wait 4 >/dev/null
+    ctl command "execute in minecraft:the_end run tp @s $((XE - 2)).5 $Y $((ZE + 3)).5" >/dev/null
+    ctl wait 8 >/dev/null
+    aim=$(ctl look-at-block $((XE - 1)) $((Y + 1)) $((ZE + 3)) west 2>&1) \
+        || fail "cannot aim at the fourth cable's west face: $(tr -d '\n' <<<"$aim" | cut -c1-300)"
+    reply=$(ctl interact $((XE - 1)) $((Y + 1)) $((ZE + 3)) west 2>&1) \
+        || fail "ctl interact on the fourth cable's west face failed: $(tr -d '\n' <<<"$reply" | cut -c1-300)"
+    ctl wait 8 >/dev/null
+    say "integrateddynamics info $((XE - 1)) $((Y + 1)) $((ZE + 3))"
+    ctl wait 12 >/dev/null
+    local ene_parts
+    ene_parts=$(newest 'parts ')
+    echo "  $ene_parts" >&2
+    case "$ene_parts" in
+        *west=machine_reader*) ;;
+        *) fail "the right click did not place the machine reader on the west face: ${ene_parts:-no reply}" ;;
+    esac
+
     echo "== slice 2: the World Reader, in a roofed Overworld chamber =="
     world_arena
     world_scene
@@ -888,4 +1034,4 @@ run() {
 launch
 run
 
-echo "PASS: a Redstone Reader and a World Reader fed a Logic Cable network and a Redstone Writer emitted the strongest reading; a Redstone Reader fed a cable network lit a lamp at level ${EXPECT_A}; the World Reader read light ${EXPECT_WORLD_LIGHT}, rain/clear/thunder, day and night, a placed world-reader item and its default aspect, and the two refusals; a Variable Card in a Variable Store held integer:$EXPECT_TYPED exact through the cable network (probe $EXPECT_TYPED), integer 42 exact with the channel clamped to 15, boolean true/false exact, a negative integer exact, the two typed refusals, and long:$EXPECT_LONG exact with the channel clamped to 15 (probe 15), i64-max long exact, a negative long exact with channel 0, and an overflowing long refused with the stored value unchanged; an Inventory Reader counted a chest exact (empty 0, ${EXPECT_INV} items at the cable and probe, 25 items exact with the channel clamped to 15, cleared 0), placed by right-click, with its aspect selected and an uncarried aspect refused; a Fluid Reader read a water cauldron exact (empty 0, ${EXPECT_FLUID} mB at level 1 and 1000 mB at level 3 with the channel/probe clamped to 15, emptied 0), placed by right-click, with its aspect selected and an uncarried aspect refused"
+echo "PASS: a Redstone Reader and a World Reader fed a Logic Cable network and a Redstone Writer emitted the strongest reading; a Redstone Reader fed a cable network lit a lamp at level ${EXPECT_A}; the World Reader read light ${EXPECT_WORLD_LIGHT}, rain/clear/thunder, day and night, a placed world-reader item and its default aspect, and the two refusals; a Variable Card in a Variable Store held integer:$EXPECT_TYPED exact through the cable network (probe $EXPECT_TYPED), integer 42 exact with the channel clamped to 15, boolean true/false exact, a negative integer exact, the two typed refusals, and long:$EXPECT_LONG exact with the channel clamped to 15 (probe 15), i64-max long exact, a negative long exact with channel 0, and an overflowing long refused with the stored value unchanged; an Inventory Reader counted a chest exact (empty 0, ${EXPECT_INV} items at the cable and probe, 25 items exact with the channel clamped to 15, cleared 0), placed by right-click, with its aspect selected and an uncarried aspect refused; a Fluid Reader read a water cauldron exact (empty 0, ${EXPECT_FLUID} mB at level 1 and 1000 mB at level 3 with the channel/probe clamped to 15, emptied 0), placed by right-click, with its aspect selected and an uncarried aspect refused; a Machine Reader read an Energy Battery exact (empty 0, charged ${EXPECT_ENERGY} FE with the channel/probe clamped to 15, over-capacity clamped to 1000000), placed by right-click, with its aspect selected and an uncarried aspect refused"

@@ -45,6 +45,13 @@ pub(crate) const INVENTORY_READER: &str = "integrateddynamics:part_inventory_rea
 /// The Fluid Reader part item.
 pub(crate) const FLUID_READER: &str = "integrateddynamics:part_fluid_reader";
 
+/// The Machine Reader part item.
+pub(crate) const MACHINE_READER: &str = "integrateddynamics:part_machine_reader";
+
+/// The Energy Battery block (and its item): the energy store a Machine
+/// Reader faces.
+pub(crate) const BATTERY: &str = "integrateddynamics:energy_battery";
+
 /// The Variable Store block (and its item): holds one typed value.
 pub(crate) const STORE: &str = "integrateddynamics:variablestore";
 
@@ -137,6 +144,25 @@ impl BlockEntityPart for StoreEntity {
     }
 }
 
+/// The Energy Battery's block-entity Part (its saved `energy` amount, the pin
+/// buffer's storage). It does not tick: this slice carries no auto-export
+/// drain, and a facing cable reads it through the `ENERGY` capability.
+struct BatteryEntity;
+
+#[mod_api::horizon_part]
+impl BlockPart for BatteryEntity {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for BatteryEntity {
+    fn block_entity(
+        &self,
+        level: mod_api::LevelSide,
+        event: &mut BlockEntityEvent<'_>,
+    ) -> Option<mod_api::Compound> {
+        support::on_battery_block_entity(level, event)
+    }
+}
+
 /// The mod itself holds nothing: the cable's cross-call state is in `support`,
 /// because a Part is a separate object the `Hooks` instance cannot reach.
 #[derive(Default)]
@@ -164,6 +190,18 @@ impl Hooks for Mod {
         {
             support::warn_refused(error);
         }
+        let battery = r.block_key(BATTERY);
+        let battery_kind = r.declare_block_entity_type("energybattery", vec![BATTERY.to_owned()]);
+        if let Err(error) = r.attach_block_entity_part(
+            &battery_kind,
+            "energybattery_entity",
+            Arc::new(BatteryEntity),
+        ) {
+            support::warn_refused(error);
+        }
+        // The declared energy buffer the Machine Reader reads through the pin's
+        // ENERGY capability (`support::battery_buffer`).
+        support::declare_battery_energy(r, &battery);
     }
 
     /// After a level's tick: recompute every cable network that ticked in this

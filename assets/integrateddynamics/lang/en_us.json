@@ -8,5 +8,7 @@
   "block.integrateddynamics.variablestore": "Variable Store",
   "item.integrateddynamics.variable": "Variable Card",
   "itemGroup.integrateddynamics.integrateddynamics": "Integrated Dynamics",
-  "item.integrateddynamics.part_fluid_reader": "Fluid Reader"
+  "item.integrateddynamics.part_fluid_reader": "Fluid Reader",
+  "block.integrateddynamics.energy_battery": "Energy Battery",
+  "item.integrateddynamics.part_machine_reader": "Machine Reader"
 }

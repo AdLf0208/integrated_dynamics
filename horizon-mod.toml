@@ -1,11 +1,11 @@
 id = "integrateddynamics"
 name = "Integrated Dynamics"
-version = "0.2.6"
+version = "0.2.7"
 description = """A port of Integrated Dynamics for Horizon: a Logic Cable network whose parts carry a
 redstone channel. A Redstone Reader samples the level of the block it faces into the connected
 cable network, a World Reader samples the light, weather or day cycle there, an Inventory
 Reader counts the items in the container it faces, a Fluid Reader reads the amount in
-the tank it faces, a Variable Store
+the tank it faces, a Machine Reader reads the stored energy of the Energy Battery it faces, a Variable Store
 holds one typed integer, boolean or long value that an adjacent cable network carries, and every
 Redstone Writer on that network emits the channel from its own face. The logic programmer,
 materializer, proxy and delay, the machines and the remaining part families are not ported yet."""

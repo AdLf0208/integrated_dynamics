@@ -1,4 +1,4 @@
-# Integrated Dynamics → Horizon (slices 1–6)
+# Integrated Dynamics → Horizon (slices 1–7)
 
 Port of **Integrated Dynamics 1.38.2** (`CyclopsMC/IntegratedDynamics`, **MIT**
 per the jar's `META-INF/neoforge.mods.toml`), Minecraft 1.21.1 NeoForge, from
@@ -10,17 +10,19 @@ Provenance, the jar inventory and the upstream behaviour:
 [`FINDINGS.md`](FINDINGS.md). The jar is kept at
 `ports/_shared/carry-work/integrateddynamics/`.
 
-**Package version 0.2.6** — slice 6 (the Fluid Reader's amount aspect) on the **recut pin
+**Package version 0.2.7** — slice 7 (the Energy Battery and the Machine Reader's energy
+`amount` aspect) on the **recut pin
 `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** + horizon-mixins
-`e59da9094f0c2fdda6c627fe9eff22dec6a906f0` (the 2026-12-09 campaign pin; slice 5's 0.2.5 added
-the Inventory Reader, slice 4's 0.2.4 the `long` typed value, slice 3's 0.2.3 the Variable
-Store minimum at the same pin, slice 2's 0.2.2 was built at the retired `0a875da`,
-0.2.0/0.2.1 at `0b14f8a`). `src/runtime.rs` grew by slices 3–6's rules; a new slice is the
-recorded reason to extend it
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0` (the 2026-12-09 campaign pin; slice 6's 0.2.6 added
+the Fluid Reader, slice 5's 0.2.5 the Inventory Reader, slice 4's 0.2.4 the `long` typed value,
+slice 3's 0.2.3 the Variable Store minimum at the same pin, slice 2's 0.2.2 was built at the
+retired `0a875da`, 0.2.0/0.2.1 at `0b14f8a`). `src/runtime.rs` grew by slices 3–7's rules; a new
+slice is the recorded reason to extend it
 ([slice 3](#slice-3--recut-to-11cd443-the-variable-store-minimum),
 [slice 4](#slice-4-the-long-typed-value),
 [slice 5](#slice-5-the-inventory-reader-count),
-[slice 6](#slice-6-the-fluid-reader-amount)).
+[slice 6](#slice-6-the-fluid-reader-amount),
+[slice 7](#slice-7-the-energy-battery-and-the-machine-reader)).
 
 **Class + tier:** `content` / **`deep`** (ledger row; provenance
 `ports/_shared/source-map/atm10-sources.csv`). Approach per Horizon's
@@ -123,17 +125,21 @@ of it; what it would have provided and how the slice avoids it:
    other typed value (string, list, double, NBT, operators) stand as
    `blocked(typed-value: <part>)`, with string/list under
    `blocked(typed-value: value-types)`;
-2. the remaining parts (fluid/energy/entity/machine/audio/
+2. the remaining parts (entity/machine/audio/
    network/effect/panel/connector, the inventory writer) and the
-   **facade**/fake-cable placement — the World Reader shipped in slice 2 and
-   the Inventory Reader's count aspect in slice 5, the other reader/writer
-   families stand;
+   **facade**/fake-cable placement — the World Reader shipped in slice 2, the
+   Inventory Reader's count aspect in slice 5, the Fluid Reader's amount in
+   slice 6 and the Machine Reader's energy amount (slice 7, saved-flag
+   encoding) stand shipped; the other reader/writer families and machine
+   aspects stand;
 3. the **screens** (part settings, writer aspect card slot, display panel);
 4. **energy consumption** of parts and the network's power (upstream's
    `getConsumptionRate`);
 5. the **menril resource chain** (log/wood/chunk smelting/squeezer/basin) beyond
    the crystallized chunk the cable recipe needs;
-6. the **machines** (coal generator, energy battery, squeezer/drying basin);
+6. the **machines** (coal generator, energy battery auto-export/variable
+   capacity, squeezer/drying basin) — the Energy Battery's buffer minimum
+   shipped in slice 7;
 7. the multipart cable **renderer** (arms, facades, lit tint, part animations);
 8. per-face channels (upstream one variable per reader) — this slice is one
    channel per network, the maximum reading.
@@ -542,24 +548,130 @@ one tank in exact thirds of a bucket (333/666/1000 mB). String and list stay
    dropping the cosmetic `status` state (above) fixed the load, after which
    the full ladder and all three e2e legs re-ran green on the final bytes.
 
+## Slice 7: the Energy Battery and the Machine Reader
+
+**Chosen from** gap 6 (the machines) and slice 6's deferred energy reader,
+gate-first at pin `11cd443` (logged in
+`ports/_shared/evidence/integrateddynamics-energybattery/gate.log`). Upstream
+at tag `1.21.1-1.38.2` (commit `807508c12286c26dd7d97b059bdb450f18af6ca8`):
+there is no energy reader part — energy amounts are Machine Reader aspects
+(`Aspects.Read.Machine`, `PartTypeMachineReader.java:19-47`): `amount`
+(`Aspects.java:639-642`, `getEnergyStored()` or 0) and `capacity` (:643-647)
+over `Capabilities.EnergyStorage.BLOCK` on the part's side
+(`EnergyHelpers.java:37-38`, `Aspects.java:597`), plus a `fillratio` double
+and eight booleans. The Energy Battery (`BlockEntityEnergyBattery.java:33-35`)
+persists an int `energy` and an int `capacity` (default
+`BlockEnergyBatteryConfig.java:37` = 1,000,000 FE), receives up to the room
+left with no per-call limit (:132-142), extracts per call capped at
+`max(capacity/2000, 2000)` (:123-129, :145-155), can receive and extract on
+every side (:93-100), and drains to neighbours only under a redstone signal
+(:171-181, not carried). The pin declares the same shape:
+`Registrar::block_energy` with a `ModEnergyBuffer` (capacity, per-call
+insert/extract limits, per-face insert/extract) whose amount lives in the
+block entity's saved compound as the int `energy`
+(`horizon-mod-vocab` `containers.rs:236-251`, `default_capabilities.rs:40`);
+the `ENERGY` capability (`energy_capability.rs:27-35`) answers it per side —
+the FLUIDS route slices 5–6 proved. String and list stay
+`blocked(typed-value: value-types)` and were not attempted.
+
+### What the slice does
+
+- **`integrateddynamics:energy_battery`** — the jar's Energy Battery block
+  (its orientable block model, the full item model and its three textures
+  carried), with a block entity holding the saved `energy` int and a declared
+  `block_energy` buffer: capacity 1,000,000 (upstream's default), max insert
+  1,000,000 (upstream's receive is bounded only by the room), max extract
+  2,000 (upstream's `getEnergyPerTick` at that capacity), every face both
+  ways. A self-drop loot table in the 26.3 singular-`condition` shape (the
+  charge is not copied onto the drop; see deviations). `/integrateddynamics
+  battery <pos> <amount>` (operator-only) charges it by inserting through the
+  `ENERGY` capability in a transaction — the declared capacity and per-call
+  limit clamp exactly as a neighbour's insert would — and `/integrateddynamics
+  info <pos>` on a battery reports the exact stored FE.
+- **`integrateddynamics:part_machine_reader`** item and part value
+  (`Part::MachineReader`), placed on a cable face by right-click or the
+  operator `part` command like the other readers (the part screen is still
+  gap 3). **The part is saved in the cable's block entity** (`machine_<face>`
+  byte), not a `part_<face>` state value: a seventh enum value on six faces
+  is 7^6 = 117,649 states, over the pin's 65,536-state block limit (the
+  slice-6 `TooManyStates` crash, recounted before this slice's e2e in the
+  gate log). The effective parts the recompute and `info` read overlay the
+  saved flags on faces the state leaves `none`; a state part on the face
+  wins. Its jar block/item models and two textures are carried (the item
+  model renders), but no multipart model shows on the cable.
+- **Aspect `amount`** per Machine Reader face, saved as `aspect_<face>` (a
+  placed part defaults to `amount`; `/integrateddynamics aspect <pos> <face>
+  amount` selects it, operator-only, and any other name — `capacity` is the
+  e2e's refusal — is refused by name). The reading is upstream's stored
+  energy through the `ENERGY` capability on the target's side toward the
+  cable; no storage there reads 0.
+- **Same channel rule as slices 1–6**: every reader on the connected network
+  contributes a reading and the channel is the strongest, clamped 0..15;
+  every Redstone Writer emits it. The exact FE is reported unclamped by
+  `/integrateddynamics info` as an `energies east=amount:N` line (and the
+  aspect joins the `aspects` line), so a battery charged to 500,000 FE reads
+  exact 500000 at the cable while the channel and a writer's probe read 15.
+
+### Deliberate deviations
+
+| Upstream | Here | Why |
+|---|---|---|
+| The part is multipart data in the cable block entity, drawn by the multipart renderer | saved in the cable block entity (`machine_<face>`), overlaid on the state parts; no part model on the cable | a seventh `part_<face>` state value is 117,649 states > the pin's 65,536 block limit (measured gate census); the slice-6 `status` precedent, larger — the part is invisible on the cable |
+| The aspect is picked in the part screen with a variable card | saved `aspect_<face>` name set by the operator command; a placed part defaults to `amount` | the part screen is gap 3; a default keeps the item usable without it |
+| The reader's value is the bound aspect's typed value on the network's variable system | the amount aspect's exact FE is the `info` readout, and its 0..15 clamp joins the one strongest-reading channel | one integer channel per network (slice 1); per-part typed channels are gap 8 |
+| Twenty-eight Machine Reader aspects (energy booleans, `capacity`, `fillratio`, temperature/recipe/operator families) | `amount` only | the brief's minimum; `capacity` is refused by name, and the typed families stand blocked |
+| Battery capacity is a persisted per-stack value (denser stacks carry more), placed from the held item; a creative battery holds `Integer.MAX_VALUE` | one declared 1,000,000 FE buffer (upstream's default) | the pin buffer declaration is one fixed capacity per block; variable-capacity stacks have no surface |
+| The battery drains to neighbours under a redstone signal (`Ticker`), and fills from neighbouring storages through its network | no tick drain or fill; charge is the operator `battery` command through the capability insert | the brief's minimum is buffer + charge/read; the auto-export ticker is a later machines slice |
+| A broken battery drops with its charge (`copy_energy_battery_data` loot function) | self-drop loot only; the charge is lost on break | the loot function is Java-side with no pin surface (the `block_drops` route other ports use is a later slice) |
+| Battery recipe: crystallized menril block + redstone storage block | not carried | `crystalized_menril_block` is not carried (menril chain, gap 5) |
+| Machine Reader aspects are active only with a card | active while the channel is > 0, like slices 1–6's parts | no card layer in this slice |
+
+### Coverage (slice 7)
+
+| family in the jar | state | where |
+|---|---|---|
+| `energy_battery` block + declared buffer + block entity | **tested** | e2e W (setblock place, `info` exact 0 fresh) |
+| battery charge through the `ENERGY` capability insert, parsed | **tested** | e2e W (`battery … 500000` → reply `energy 500000`; over-charge 2000000 → clamped `energy 1000000`) |
+| `part_machine_reader` item + part placement (saved-flag encoding) | **tested** | e2e W (operator `part … machine_reader`, `info` reports `east=machine_reader` via the parts line) and W2 (right-click places it, `info` reports `west=machine_reader`) |
+| aspect `amount`, exact above the clamp | **tested** | e2e W (`energies east=amount:500000`, cable value 15, probe 15, lamp lit; at capacity exact `amount:1000000`, channel/probe 15) |
+| empty-battery differential | **tested** | e2e W (fresh battery: exact `amount:0`, channel/probe 0, lamp dark, battery `energy 0`) |
+| `/integrateddynamics aspect` on a machine face | **tested** | e2e W (`aspect amount` accepted and reported; `capacity` refused by name) |
+| `/integrateddynamics battery` refusals | **tested** | e2e W (a cable position and a non-numeric amount refused by name; stored charge unchanged) |
+| `/integrateddynamics info` aspects + energies lines, battery readout | **tested** | e2e W (parsed exact FE every read) |
+| aspects `capacity`, `fillratio`, the eight energy booleans, temperature/recipe/operator machine aspects | **not ported** | `capacity` is refused by name in e2e W; `fillratio` (double) and the operator (object) aspects need typed values |
+| battery auto-export ticker, network fill, variable-capacity stacks, creative battery, charge-preserving drop | **not ported** | see deviations; the buffer/charge/read minimum is this slice |
+| the Machine Reader and Energy Battery recipes | **not carried** | the part recipe needs `variable_transformer_input` (gap 1); the battery recipe needs the uncarried crystallized menril block (gap 5) |
+
+### Red → green (slice 7, TDD)
+
+1. **Red** `runtime::tests::a_machine_reader_is_a_known_part` (and its four
+   siblings) on the 0.2.7 manifest: `error[E0599]: no variant … MachineReader`
+   ×3, `error[E0433]: cannot find type MachineAspect` ×14,
+   `error[E0425]: cannot find function machine_reading` /
+   `battery_energy_per_tick` (30 errors, exit 101, forwarded —
+   `sdk-test-red-forwarded.log`). **Green**: `Part::MachineReader`,
+   `MachineAspect::Amount`, `machine_reading` / `machine_redstone_level`,
+   `BATTERY_CAPACITY` / `battery_energy_per_tick`, 43 tests pass forwarded.
+   Two glue corrections on the way, both forwarded-logged: an `E0502` on the
+   battery reply (host borrowed for the reply and the read in one call —
+   compute-then-reply) and a clippy `question-mark` (the `let…else` in the
+   machine placement became `?`).
+
 ## Next slice
 
-From gap 2: the **energy reader** — upstream's Machine Reader energy aspects
-(`amount`/`capacity`, `Aspects.java:639-647`) — gated on first carrying an
-energy store in this package, since the pin's `ENERGY` capability answers
-only a mod block entity's declared buffer and vanilla answers nothing. The
-smallest honest shape is the Energy Battery machine (gap 6) with a declared
-`block_energy` buffer, then a Machine Reader part whose `amount` aspect reads
-it through the `ENERGY` capability on the part's side — the FLUIDS route.
-String and list stay `blocked(typed-value: value-types)`: no carried family
-yet needs their exact read-back beyond the channel. In-game assertion: place
-the part facing the battery at a known stored FE, assert the exact parsed
-`info` amount and the writer's probe level (clamped), an empty-battery
-differential at 0, a `SELFTEST` inversion that fails with EXIT:1, and every
-earlier leg (A–G, Q/R/S, T, U/U2, V/V2, H–P) green in the same run. Gate
-first: upstream Machine Reader aspects cited and the pin's per-side energy
-read plus the battery's declared buffer; absent a battery surface, record
-`blocked(<symbol>)` and keep 0.2.6 green.
+From gap 2/6: the **coal generator** — upstream's other machine whose stored
+FE the Machine Reader can now face (`BlockEntityCoalGenerator`, burning coal
+into a declared buffer the cable network reads through the same `ENERGY`
+route). Gate first: upstream generator burn/buffer semantics cited file+line,
+the pin buffer declaration for its block, and the cable census (the generator
+adds a block, 1 state; the cable's saved-flag Machine Reader encoding is
+unchanged). In-game assertion: fuel it, tick to a known generated FE, assert
+the exact parsed `info` amount on a facing Machine Reader and the clamped
+probe, an unfuelled differential at 0, a `SELFTEST` inversion failing with
+EXIT:1, and every earlier leg (A–G, Q/R/S, T, U/U2, V/V2, W/W2, H–P) green in
+the same run. Absent a surface, record `blocked(<symbol>)` and keep 0.2.7
+green. String and list stay `blocked(typed-value: value-types)`: no carried
+family yet needs their exact read-back beyond the channel.
 
 ## Pin migration to `0a875da` (2026-11-21)
 
@@ -886,7 +998,7 @@ The engine refuses one part type attached to a block id twice ("… is attached 
 block-entity Part, so it crashed at load; the block-entity half is now `CableEntity` (registered as
 `"cable_entity"`). Fixed in 0.2.1 and proven by the in-game leg above.
 
-Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review
 
 ## Verification
 
@@ -924,6 +1036,13 @@ Logs: `ports/_shared/evidence/integrateddynamics/`.
 | **0.2.6 package check** | `cargo horizon-mod check integrateddynamics.hmod` | exit 0, forwarded: `integrateddynamics 0.2.6`, 64920 bytes, SHA-256 above — `integrateddynamics-fluidreader/sdk-check-forwarded3.log` |
 | **0.2.6 fits** | `cargo horizon-mod fits … --build f1bb66f` | exit 0, `f1bb66f  fits`, scoped-local after forwarded exit 2 twice (`no SDK release` / nightly SDK missing, the fits2 precedent) — `integrateddynamics-fluidreader/sdk-fits-forwarded.log`, `sdk-fits-local6.log` |
 | **0.2.6 launcher build** | `launcher-game.sh build integrateddynamics` | forwarded failed exit 127 (relative path) then exit 10 (remote ALSA/udev dev files missing) — the launcher127-10 precedent; scoped-local for that step (one retry after a concurrent native-build lock, exit 10) — `integrateddynamics-fluidreader/launcher-build-forwarded.log`, `launcher-build-forwarded2.log`, `launcher-build-local4.log` |
+| **0.2.7 tests (energy battery)** | `cargo test` at `11cd443` | **43 passed**, 0 failed (35 runtime + 8 support), forwarded with `BUILD_LOCAL` unset — `integrateddynamics-energybattery/sdk-test-final-forwarded.log` (red: forwarded `sdk-test-red-forwarded.log`, E0599/E0433/E0425 ×30 exit 101) |
+| **0.2.7 lints** | `cargo clippy --all-targets -- -D warnings` | exit 0, **0 warnings**, forwarded — `integrateddynamics-energybattery/sdk-clippy-forwarded2.log` (first attempt: one `question-mark` error, fixed to `?`) |
+| **0.2.7 formatting** | `cargo fmt --check` | clean, forwarded (forwarded check first failed exit 1 with 5 diffs; those exact diffs applied and the scoped-local `cargo fmt` for that step ran clean, then forwarded check clean) — `integrateddynamics-energybattery/sdk-fmt-forwarded.log`, `sdk-fmt-local.log`, `sdk-fmt-forwarded2.log` |
+| **0.2.7 reproducibility** | `rm -f Cargo.lock` before each build, `cmp` both | **byte-identical** (`26dc0d53…02b9505`, 76,413 B) — `integrateddynamics-energybattery/build1-forwarded.log`, `build2-forwarded.log` (both forwarded) |
+| **0.2.7 package check** | `cargo horizon-mod check integrateddynamics.hmod` | exit 0, forwarded: `integrateddynamics 0.2.7`, 76413 bytes, SHA-256 above — `integrateddynamics-energybattery/sdk-check-forwarded.log` |
+| **0.2.7 fits** | `cargo horizon-mod fits … --build f1bb66f` | exit 0, `f1bb66f  fits`, forwarded — `integrateddynamics-energybattery/sdk-fits-forwarded.log` |
+| **0.2.7 launcher build** | `launcher-game.sh build integrateddynamics` | forwarded failed exit 127 (relative path) then exit 10 (remote ALSA/udev dev files missing) — the launcher127-10 precedent; scoped-local for that step: `native build nightly-2026-12-06-11cd443 on 11cd443: integrateddynamics 0.2.7` (`native-11cd443-7cc1afac157d`) — `integrateddynamics-energybattery/launcher-build-forwarded.log`, `launcher-build-forwarded2.log`, `launcher-build-local.log` |
 | **0.2.2 tests** | `cargo test` at `0a875da` | **24 passed**, 0 failed (16 runtime + 8 support) — `sdk-test.log` |
 | **0.2.2 lints** | `cargo clippy --all-targets -- -D warnings` | exit 0, **0 warnings** — `sdk-clippy.log` |
 | **0.2.2 formatting** | `cargo fmt --check` | clean — `sdk-fmt.log` |
@@ -1010,6 +1129,15 @@ value, minus the writer-active model the dropped `status` state no longer
 selects), no `Cargo.lock` inside, built twice byte-identical forwarded at
 `11cd443`.
 
+**0.2.7 deliverable:** `ports/integrateddynamics/integrateddynamics.hmod`,
+**76,413 B**, SHA-256
+`26dc0d5320a19312ea3336bb7b3b0709c0743e7522196f7c0d0facacb02b9505`,
+**84 entries** (the 0.2.6 trees plus the Energy Battery block, its block and
+item models, its three carried textures and loot table, and the Machine
+Reader item with its block/item models and two carried textures; the cable
+blockstate enum is unchanged — the Machine Reader is the saved-flag part),
+no `Cargo.lock` inside, built twice byte-identical forwarded at `11cd443`.
+
 ### The in-game ladder
 
 `ports/tools/launcher-game.sh build integrateddynamics` (Nightly `0a875da`,
@@ -1074,6 +1202,19 @@ each restore, see the slice report):
 | control: the same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-fluidreader-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
 | forwarded e2e attempt (scoped-local followed, launcher env) | `integrateddynamics-fluidreader/e2e-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
 
+Fresh legs on the 0.2.7 bytes (`11cd443` launcher game, logs in
+`integrateddynamics-energybattery/`, copies as `e2e-energybattery-*.log` in
+`repin-11cd443/`; the forwarded-pull hazard was checked before and after every
+forwarded step this slice — no strike beyond the protocol itself, and the
+canonical `sdk-test.log` now carries this slice's 43-test forwarded log):
+
+| Leg | Log | Result |
+|---|---|---|
+| package leg | `e2e-energybattery-default.log` | **PASS** + `EXIT:0`: A–G (redstone), Q–S (typed store), T (long), U (inventory), V (fluid), W (energy: empty battery `energies east=amount:0` differential with probe 0, charged `amount:500000` exact with channel/probe clamped 15, over-charge clamped to the 1,000,000 capacity, aspect `amount` accepted, `capacity` refused, battery refusals with the charge unchanged; W2 right-click placement `west=machine_reader`), H–P (World Reader six aspects) — same run |
+| selftest: `SELFTEST=E` (phase W demands 500001; the battery holds 500000) | `e2e-energybattery-selftest.log` | **FAIL** `W (charged battery): the battery holds 500000, expected 500001` + `EXIT:1` |
+| control: the same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-energybattery-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
+| forwarded e2e attempt (scoped-local followed, launcher env) | `integrateddynamics-energybattery/e2e-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
+
 Harness facts this leg taught (kept for the next slice):
 
 - `ctl messages` lists chat **newest first**; `grep -m1`/`head -1` is the reply
@@ -1094,8 +1235,8 @@ Harness facts this leg taught (kept for the next slice):
 ## Known gaps
 
 The slice boundary and gaps above stand (variable system, the remaining parts, the
-machines, the screens, energy, the menril chain beyond the chunk, the multipart
-renderer, per-face channels). Recorded for this migration and slice 2:
+machines beyond the Energy Battery minimum, the screens, the menril chain beyond the
+chunk, the multipart renderer, per-face channels). Recorded for this migration and slice 2:
 
 - the writer emits **weak** power only (`direct = false`, upstream's aspect
   default); a strong answer is not carried;
@@ -1127,12 +1268,31 @@ renderer, per-face channels). Recorded for this migration and slice 2:
   on six faces with `status` was 93,312 states, over the pin's 65,536-state
   block limit, so the writer's model is always its inactive texture; the
   status remains exact in the `info` readout;
+- the Machine Reader has no `part_<face>` blockstate value (slice 7): a
+  seventh value is 117,649 states, over the same limit, so the part lives in
+  the cable's saved compound (`machine_<face>`) and shows no model on the
+  cable; its placed part, aspect and exact readout are all in `info`;
 - `src/support.rs` carries 8 tests (the state-string parser, the cell budget, the
   chunk guard); the rest of the glue is exercised in game (the e2e).
 
 ## Changelog for the resubmission
 
-> Version 0.2.6 adds slice 6, the Fluid Reader: a new cable part that reads
+> Version 0.2.7 adds slice 7, the Energy Battery and the Machine Reader: a new
+> machine block storing FE in a declared energy buffer (upstream's 1,000,000 FE
+> default capacity, charged through the pin's energy capability) and a new cable
+> part that reads the stored amount on its face (upstream's amount aspect). The
+> exact FE reads back in the info readout (energies east=amount:N, unclamped)
+> while an adjacent cable network carries it clamped to 15, so a battery charged
+> to 500000 FE reads exact 500000 with the channel at 15, an over-charge clamps
+> to the 1000000 capacity, and an empty battery reads 0. The part item places by
+> right-click like the other readers and its aspect is selected by the operator
+> aspect command (amount only this slice; capacity, fillratio and every other
+> machine aspect stand), and its recipe needs the uncarried variable transformer
+> like the other part recipes. The Machine Reader is saved in the cable's block
+> entity rather than a blockstate value (a seventh part value on six faces would
+> exceed the block state limit), so it shows no part model on the cable yet.
+> Proven in game on the 0.2.7 bytes in the same run as every earlier leg;
+> SELFTEST=E inverts the charge expectation and fails. Version 0.2.6 adds slice 6, the Fluid Reader: a new cable part that reads
 > the amount in tank 0 of the tank on its face (upstream's amount aspect).
 > The exact millibuckets read back in the info readout (fluids east=amount:N,
 > unclamped) while an adjacent cable network carries it clamped to 15, so a

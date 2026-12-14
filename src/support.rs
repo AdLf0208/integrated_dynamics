@@ -18,19 +18,20 @@ use std::sync::Mutex;
 
 use mod_api::{
     BlockChangedEvent, BlockEntityEvent, BlockEntityTickEvent, BlockKey, BlockSignalEvent,
-    BlockState, Command, CommandArgumentValue, CommandInvocation, Compound, Direction, FLUIDS,
-    Flow, Host, HostTransaction, ITEMS, InteractionResult, IsSignalSourceEvent, ItemPlace,
-    ItemResource, LevelHost, LevelRef, LevelSide, LightLayer, NeighbourUpdate,
-    RegisterCommandsEvent, RunModCommandEvent, ServerHost, Tag, Text, UseItemOnEvent,
+    BlockState, Command, CommandArgumentValue, CommandInvocation, Compound, Direction, ENERGY,
+    FLUIDS, Flow, Host, HostTransaction, ITEMS, InteractionResult, IsSignalSourceEvent, ItemPlace,
+    ItemResource, LevelHost, LevelRef, LevelSide, LightLayer, ModEnergyBuffer, NeighbourUpdate,
+    RegisterCommandsEvent, Registrar, RunModCommandEvent, ServerHost, Tag, Text, UseItemOnEvent,
 };
 
 use crate::runtime::{
-    FACE_COUNT, FACE_NAMES, FluidAspect, InventoryAspect, Part, PartSlots, Pos, TypedValue,
-    WorldAspect, WorldView, channel_value, collect_network, face_of_normal, fluid_reading,
-    fluid_redstone_level, inventory_reading, inventory_redstone_level, is_signal_source,
+    BATTERY_CAPACITY, FACE_COUNT, FACE_NAMES, FluidAspect, InventoryAspect, MachineAspect, Part,
+    PartSlots, Pos, TypedValue, WorldAspect, WorldView, battery_energy_per_tick, channel_value,
+    collect_network, face_of_normal, fluid_reading, fluid_redstone_level, inventory_reading,
+    inventory_redstone_level, is_signal_source, machine_reading, machine_redstone_level,
     neighbours, signal_for_face, status_for, world_reading,
 };
-use crate::{CABLE, CARD, STORE};
+use crate::{BATTERY, CABLE, CARD, STORE};
 
 /// The cable block entity's saved channel value.
 const VALUE_TAG: &str = "value";
@@ -42,6 +43,11 @@ const VAR_KIND_TAG: &str = "var_kind";
 const VAR_INT_TAG: &str = "var_int";
 const VAR_BOOL_TAG: &str = "var_bool";
 const VAR_LONG_TAG: &str = "var_long";
+/// An Energy Battery's saved amount, under the pin buffer's own key: the int
+/// `energy` in the block entity's saved compound is where `SimpleEnergyHandler`
+/// (and the pin's `ENERGY` capability) keeps the charge, so the battery info
+/// readout and the capability read the same value.
+const BATTERY_ENERGY_TAG: &str = "energy";
 /// A safety cap on one network's cable count (upstream has no limit; a runaway
 /// build must not stall the level tick).
 const MAX_NETWORK: usize = 1024;
@@ -414,6 +420,144 @@ fn fluid_amounts(
         .collect()
 }
 
+/// The aspect of the Machine Reader on `face` of the cable at `pos`: the saved
+/// `aspect_<face>` name, or [`MachineAspect::Amount`] when a part was placed
+/// without one (the part screen is a gap) or an unknown name was saved.
+fn machine_aspect(host: &dyn Host, level: LevelRef, pos: Pos, face: usize) -> MachineAspect {
+    let Some(entity) = host.block_entity(level, pos) else {
+        return MachineAspect::Amount;
+    };
+    let data = Tag::Compound(entity.data(host).unwrap_or_default());
+    match data.get(&aspect_tag(face)) {
+        Some(Tag::String(name)) => {
+            MachineAspect::from_name(&name.to_string_lossy()).unwrap_or(MachineAspect::Amount)
+        }
+        _ => MachineAspect::Amount,
+    }
+}
+
+/// The stored energy of the block at `target`, reached through `side` (the
+/// target's face toward the cable): upstream's machine energy aspects read
+/// `Capabilities.EnergyStorage.BLOCK` of the target on the part's side
+/// (`EnergyHelpers.getEnergyStorage`), and the pin answers the same storage
+/// through its `ENERGY` capability handler for the block (a mod block entity's
+/// declared buffer - the Energy Battery machine below). No storage there, or
+/// a side the buffer refuses, contributes 0, as upstream's null storage reads
+/// amount 0.
+fn energy_amount_at(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    target: Pos,
+    side: Direction,
+) -> u32 {
+    let Some(handler) = level.capability(&mut *host, &ENERGY, target, Some(side)) else {
+        return 0;
+    };
+    handler.amount(&mut *host)
+}
+
+/// Whether the block at `pos` is an Energy Battery.
+fn is_battery(host: &dyn Host, level: LevelRef, pos: Pos) -> bool {
+    level
+        .block(host, pos)
+        .is_some_and(|block| block.id(host) == BATTERY)
+}
+
+/// The charge an Energy Battery at `pos` holds, read from its saved compound
+/// (the pin buffer's `energy` int); 0 when it holds none.
+fn battery_energy_at(host: &dyn Host, level: LevelRef, pos: Pos) -> u32 {
+    let Some(entity) = host.block_entity(level, pos) else {
+        return 0;
+    };
+    let data = Tag::Compound(entity.data(host).unwrap_or_default());
+    match data.get(BATTERY_ENERGY_TAG) {
+        Some(Tag::Int(value)) => (*value).max(0) as u32,
+        _ => 0,
+    }
+}
+
+/// The Energy Battery's declared energy buffer (upstream's storage): the
+/// default 1,000,000 FE capacity, a fill limited only by the room left
+/// (upstream's `receiveEnergy` has no per-call cap beyond capacity, so one
+/// call may take the whole capacity), a drain limited to the per-tick rate
+/// (`battery_energy_per_tick`), and every face both ways (upstream's
+/// `canReceive`/`canExtract` are true on all sides).
+pub(crate) fn declare_battery_energy(r: &mut dyn Registrar, block: &BlockKey) {
+    r.block_energy(
+        block,
+        ModEnergyBuffer {
+            capacity: BATTERY_CAPACITY,
+            max_insert: BATTERY_CAPACITY,
+            max_extract: battery_energy_per_tick(BATTERY_CAPACITY),
+            insert_faces: [true; 6],
+            extract_faces: [true; 6],
+        },
+    );
+}
+
+/// The block-entity key a Machine Reader on `face` is saved under
+/// (`machine_down` … `machine_east`, a byte). Slice 7 keeps the Machine
+/// Reader in the cable's saved compound instead of a seventh `part_<face>`
+/// state value: seven values on six faces is 117,649 states, over the pin's
+/// 65,536-state block limit (the slice-6 census; see `notes.md`).
+fn machine_tag(face: usize) -> String {
+    format!("machine_{}", FACE_NAMES[face])
+}
+
+/// Whether the cable at `pos` carries a Machine Reader on `face` (its saved
+/// `machine_<face>` byte; see [`machine_tag`]).
+fn machine_on_face(host: &dyn Host, level: LevelRef, pos: Pos, face: usize) -> bool {
+    let Some(entity) = host.block_entity(level, pos) else {
+        return false;
+    };
+    let data = Tag::Compound(entity.data(host).unwrap_or_default());
+    matches!(data.get(&machine_tag(face)), Some(Tag::Byte(value)) if *value != 0)
+}
+
+/// The cable's parts with its saved Machine Readers overlaid: a face the
+/// state leaves `none` but the block entity marks `machine_<face>` carries a
+/// Machine Reader (slice 7's encoding). A state part on the face wins, so a
+/// `/setblock` part over a saved flag reads as the state says.
+fn with_machine_parts(host: &dyn Host, level: LevelRef, pos: Pos, parts: PartSlots) -> PartSlots {
+    let mut effective = parts;
+    for face in 0..FACE_COUNT {
+        if effective.get(face) == Some(Part::None) && machine_on_face(host, level, pos, face) {
+            effective = effective.with(face, Part::MachineReader);
+        }
+    }
+    effective
+}
+
+/// The parts of the cable at `pos` including its saved Machine Readers, or
+/// `None` for another block.
+fn parts_effective_at(host: &dyn Host, level: LevelRef, pos: Pos) -> Option<PartSlots> {
+    parts_at(host, level, pos).map(|parts| with_machine_parts(host, level, pos, parts))
+}
+
+/// Save (or clear) the Machine Reader flag on a cable face; false when the
+/// cable has no block entity or the write is refused. Never called during
+/// the block entity's own tick, so the write survives.
+fn set_machine_flag(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    face: usize,
+    on: bool,
+) -> bool {
+    let Some(entity) = host.block_entity(level, pos) else {
+        return false;
+    };
+    let mut data = Tag::Compound(entity.data(host).unwrap_or_default());
+    let Tag::Compound(entries) = &mut data else {
+        return false;
+    };
+    entries.insert(machine_tag(face).as_str().into(), Tag::Byte(i8::from(on)));
+    let Tag::Compound(entries) = data else {
+        return false;
+    };
+    entity.merge_data(host, entries).unwrap_or(false)
+}
+
 /// A placed cable gets a block entity for its channel value
 /// (`EntityBlock.newBlockEntity`).
 pub(crate) fn on_block_entity(
@@ -429,6 +573,15 @@ pub(crate) fn on_store_block_entity(
     event: &mut BlockEntityEvent<'_>,
 ) -> Option<Compound> {
     (event.block == STORE).then(Compound::new)
+}
+
+/// A placed Energy Battery gets a block entity for its saved `energy` amount
+/// (the declared buffer's storage; see [`declare_battery_energy`]).
+pub(crate) fn on_battery_block_entity(
+    _level: LevelSide,
+    event: &mut BlockEntityEvent<'_>,
+) -> Option<Compound> {
+    (event.block == BATTERY).then(Compound::new)
 }
 
 /// Clicking a Variable Store with a Variable Card puts an `integer:0` typed
@@ -532,7 +685,7 @@ pub(crate) fn on_level_tick_post(host: &mut dyn ServerHost, level: LevelRef) {
             }
             let mut readings = Vec::new();
             for &pos in &network {
-                let Some(parts) = parts_at(&*host, level, pos) else {
+                let Some(parts) = parts_effective_at(&*host, level, pos) else {
                     continue;
                 };
                 for face in parts.reader_faces() {
@@ -590,6 +743,20 @@ pub(crate) fn on_level_tick_post(host: &mut dyn ServerHost, level: LevelRef) {
                     let amounts = fluid_amounts(&mut *host, level, target, side);
                     readings.push(i32::from(fluid_redstone_level(fluid_reading(
                         aspect, &amounts,
+                    ))));
+                }
+                // A machine reader samples the storage on its own face through
+                // that block's side toward the cable, as upstream's machine
+                // energy aspects read the target's energy storage on the part's
+                // side. The exact stored FE feeds only the channel here
+                // (clamped 0..15); the `info` readout reports it exact.
+                for face in parts.machine_reader_faces() {
+                    let target = neighbours(pos)[face];
+                    let aspect = machine_aspect(&*host, level, pos, face);
+                    let side = Direction::ALL[face].opposite();
+                    let stored = energy_amount_at(&mut *host, level, target, side);
+                    readings.push(i32::from(machine_redstone_level(machine_reading(
+                        aspect, stored,
                     ))));
                 }
             }
@@ -721,6 +888,7 @@ pub(crate) fn on_use_item_on(
         crate::WORLD_READER => Part::WorldReader,
         crate::INVENTORY_READER => Part::InventoryReader,
         crate::FLUID_READER => Part::FluidReader,
+        crate::MACHINE_READER => Part::MachineReader,
         _ => return None,
     };
     let face = face_of_normal(click.hit.face)?;
@@ -728,6 +896,43 @@ pub(crate) fn on_use_item_on(
         return None;
     }
     let level = host.level(host.dimension())?;
+    if part == Part::MachineReader {
+        // Slice 7 saves the Machine Reader in the cable's block entity, not
+        // a blockstate value (the state census in `notes.md`): the click
+        // writes the face's `machine_<face>` flag instead of a property.
+        let effective = parts_effective_at(host, level, click.pos)?;
+        if effective.get(face) != Some(Part::None) {
+            tell(
+                host,
+                click.player,
+                format!(
+                    "Integrated Dynamics: this cable face already holds a part ({})",
+                    FACE_NAMES[face]
+                ),
+            );
+            return Some(InteractionResult::Fail);
+        }
+        if !set_machine_flag(host, level, click.pos, face, true) {
+            return None;
+        }
+        set_aspect(host, level, click.pos, face, "none");
+        let resource = ItemResource::of(stack);
+        let place = ItemPlace::PlayerHand {
+            player: click.player,
+            hand: click.hand,
+        };
+        let _ = host.transaction(|host, tx| Ok::<u32, ()>(place.extract(host, tx, &resource, 1)));
+        tell(
+            host,
+            click.player,
+            format!(
+                "Integrated Dynamics: {} on the {} side",
+                part.name(),
+                FACE_NAMES[face]
+            ),
+        );
+        return Some(InteractionResult::Success);
+    }
     let property = face_property(face);
     if level.block_property(host, click.pos, &property).as_deref() != Some("none") {
         // A face that holds a part is refused; the placed-part screen is out of
@@ -788,6 +993,9 @@ pub(crate) fn on_register_commands(
     event.commands.push(Command::new(
         "integrateddynamics variable <pos:block_pos> <type:word> <value:word>",
     ));
+    event.commands.push(Command::new(
+        "integrateddynamics battery <pos:block_pos> <amount:word>",
+    ));
 }
 
 /// Run `/integrateddynamics info <x> <y> <z>` (the harness readout: parts,
@@ -840,7 +1048,16 @@ pub(crate) fn on_run_mod_command(
                 }
                 return Flow::Cancel;
             }
-            let Some(parts) = parts_at(host, level, pos) else {
+            if is_battery(host, level, pos) {
+                let [x, y, z] = pos;
+                let energy = battery_energy_at(&*host, level, pos);
+                reply(
+                    host,
+                    &format!("Energy Battery at {x},{y},{z}: energy {energy}"),
+                );
+                return Flow::Cancel;
+            }
+            let Some(parts) = parts_effective_at(host, level, pos) else {
                 reply(host, "Integrated Dynamics: no Logic Cable there.");
                 return Flow::Cancel;
             };
@@ -878,6 +1095,13 @@ pub(crate) fn on_run_mod_command(
                     &format!("Logic Cable at {x},{y},{z}: fluids {fluids}"),
                 );
             }
+            let energies = energies_line(&mut *host, level, pos, parts);
+            if !energies.is_empty() {
+                reply(
+                    host,
+                    &format!("Logic Cable at {x},{y},{z}: energies {energies}"),
+                );
+            }
         }
         "part" => {
             let Some(face) = word(invocation, "face")
@@ -892,7 +1116,7 @@ pub(crate) fn on_run_mod_command(
             let Some(part) = word(invocation, "part").and_then(Part::from_name) else {
                 reply(
                     host,
-                    "Integrated Dynamics: unknown part (none|reader|writer|world_reader|inventory_reader|fluid_reader)",
+                    "Integrated Dynamics: unknown part (none|reader|writer|world_reader|inventory_reader|fluid_reader|machine_reader)",
                 );
                 return Flow::Cancel;
             };
@@ -925,7 +1149,31 @@ pub(crate) fn on_run_mod_command(
                 reply(host, "Integrated Dynamics: no Logic Cable there.");
                 return Flow::Cancel;
             }
+            if part == Part::MachineReader {
+                // Slice 7 saves the Machine Reader in the cable's block
+                // entity, not a blockstate value (see `machine_tag`): clear
+                // the face's state part, then set its saved flag.
+                let _ = host.set_block_property(pos, &face_property(face), Part::None.name());
+                if set_machine_flag(host, level, pos, face, true) {
+                    set_aspect(host, level, pos, face, "none");
+                    let [x, y, z] = pos;
+                    reply(
+                        host,
+                        &format!(
+                            "Logic Cable at {x},{y},{z}: {} on the {} side",
+                            part.name(),
+                            FACE_NAMES[face]
+                        ),
+                    );
+                } else {
+                    reply(host, "Integrated Dynamics: the part could not be set.");
+                }
+                return Flow::Cancel;
+            }
             if host.set_block_property(pos, &face_property(face), part.name()) {
+                // Any other part (or none) on the face replaces a saved
+                // Machine Reader there.
+                let _ = set_machine_flag(host, level, pos, face, false);
                 // A face that changes part starts without an aspect, so a world reader placed
                 // later reads its default rather than a stale selection.
                 set_aspect(host, level, pos, face, "none");
@@ -955,7 +1203,7 @@ pub(crate) fn on_run_mod_command(
             // A Fluid Reader's aspect names are its own (`amount`); selecting
             // one goes through the same operator-only harness path as the World
             // Reader's, and an unknown name is refused by name.
-            let face_parts = parts_at(host, level, pos);
+            let face_parts = parts_effective_at(host, level, pos);
             if face_parts.is_some_and(|parts| parts.get(face) == Some(Part::FluidReader)) {
                 let Some(aspect) = word(invocation, "aspect").and_then(FluidAspect::from_name)
                 else {
@@ -1034,6 +1282,51 @@ pub(crate) fn on_run_mod_command(
                         host,
                         &format!(
                             "Inventory Reader at {x},{y},{z} ({}): aspect {}",
+                            FACE_NAMES[face],
+                            aspect.name()
+                        ),
+                    );
+                } else {
+                    reply(host, "Integrated Dynamics: the aspect could not be set.");
+                }
+                return Flow::Cancel;
+            }
+            // A Machine Reader's aspect names are its own (`amount`); selecting
+            // one goes through the same operator-only harness path as the other
+            // readers', and an unknown name is refused by name.
+            if face_parts.is_some_and(|parts| parts.get(face) == Some(Part::MachineReader)) {
+                let Some(aspect) = word(invocation, "aspect").and_then(MachineAspect::from_name)
+                else {
+                    let names: Vec<&str> = MachineAspect::ALL
+                        .iter()
+                        .map(|aspect| aspect.name())
+                        .collect();
+                    reply(
+                        host,
+                        &format!("Integrated Dynamics: unknown aspect ({})", names.join("|")),
+                    );
+                    return Flow::Cancel;
+                };
+                if event.source.permission().level() < 2 {
+                    reply(
+                        host,
+                        "Integrated Dynamics: /integrateddynamics aspect needs operator permission.",
+                    );
+                    return Flow::Cancel;
+                }
+                if dimension != host.dimension() {
+                    reply(
+                        host,
+                        "Integrated Dynamics: run this command in the cable's dimension.",
+                    );
+                    return Flow::Cancel;
+                }
+                let [x, y, z] = pos;
+                if set_aspect(host, level, pos, face, aspect.name()) {
+                    reply(
+                        host,
+                        &format!(
+                            "Machine Reader at {x},{y},{z} ({}): aspect {}",
                             FACE_NAMES[face],
                             aspect.name()
                         ),
@@ -1165,6 +1458,57 @@ pub(crate) fn on_run_mod_command(
                 reply(host, "Integrated Dynamics: the variable could not be set.");
             }
         }
+        "battery" => {
+            // The harness charge path for the Energy Battery (upstream fills
+            // it from its network and other energy handlers; neither exists
+            // in this slice): it inserts FE through the pin's ENERGY
+            // capability, so the declared capacity and per-call limit clamp
+            // exactly as a neighbour's insert would, and the stored amount
+            // reads back parsed. Operator-only like `variable`.
+            if event.source.permission().level() < 2 {
+                reply(
+                    host,
+                    "Integrated Dynamics: /integrateddynamics battery needs operator permission.",
+                );
+                return Flow::Cancel;
+            }
+            if dimension != host.dimension() {
+                reply(
+                    host,
+                    "Integrated Dynamics: run this command in the Energy Battery's dimension.",
+                );
+                return Flow::Cancel;
+            }
+            if !is_battery(host, level, pos) {
+                reply(host, "Integrated Dynamics: no Energy Battery there.");
+                return Flow::Cancel;
+            }
+            let Some(raw) = word(invocation, "amount") else {
+                reply(host, "Integrated Dynamics: invalid energy battery charge");
+                return Flow::Cancel;
+            };
+            let Some(amount) = raw.parse::<u32>().ok() else {
+                reply(
+                    host,
+                    &format!("Integrated Dynamics: invalid energy battery charge: {raw}"),
+                );
+                return Flow::Cancel;
+            };
+            let Some(handler) = level.capability(&mut *host, &ENERGY, pos, None) else {
+                reply(
+                    host,
+                    "Integrated Dynamics: the battery could not be charged.",
+                );
+                return Flow::Cancel;
+            };
+            let _ = host.transaction(|host, tx| Ok::<u32, ()>(handler.insert(host, tx, amount)));
+            let [x, y, z] = pos;
+            let energy = battery_energy_at(&*host, level, pos);
+            reply(
+                host,
+                &format!("Energy Battery at {x},{y},{z}: energy {energy}"),
+            );
+        }
         "probe" => {
             let signal = level.best_neighbor_signal(host, pos).unwrap_or(0);
             let [x, y, z] = pos;
@@ -1175,7 +1519,7 @@ pub(crate) fn on_run_mod_command(
         }
         _ => reply(
             host,
-            "Usage: /integrateddynamics info <x> <y> <z> | part <x> <y> <z> <face> <part> | aspect <x> <y> <z> <face> <aspect> | variable <x> <y> <z> <type> <value> | probe <x> <y> <z>",
+            "Usage: /integrateddynamics info <x> <y> <z> | part <x> <y> <z> <face> <part> | aspect <x> <y> <z> <face> <aspect> | variable <x> <y> <z> <type> <value> | battery <x> <y> <z> <amount> | probe <x> <y> <z>",
         ),
     }
     Flow::Cancel
@@ -1231,9 +1575,17 @@ fn aspects_line(host: &dyn Host, level: LevelRef, pos: Pos, parts: PartSlots) ->
             fluid_aspect(host, level, pos, face).name()
         )
     });
+    let machine = parts.machine_reader_faces().map(|face| {
+        format!(
+            "{}={}",
+            FACE_NAMES[face],
+            machine_aspect(host, level, pos, face).name()
+        )
+    });
     world
         .chain(inventory)
         .chain(fluid)
+        .chain(machine)
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -1281,6 +1633,28 @@ fn fluids_line(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, parts: Part
                 FACE_NAMES[face],
                 aspect.name(),
                 fluid_reading(aspect, &amounts)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The Machine Readers' exact readings on a cable as `east=amount:500000`
+/// (the aspect name and its exact, unclamped stored FE — the channel value
+/// above is the same reading clamped to 0..15); empty when the cable has none.
+fn energies_line(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, parts: PartSlots) -> String {
+    parts
+        .machine_reader_faces()
+        .map(|face| {
+            let target = neighbours(pos)[face];
+            let side = Direction::ALL[face].opposite();
+            let aspect = machine_aspect(&*host, level, pos, face);
+            let stored = energy_amount_at(&mut *host, level, target, side);
+            format!(
+                "{}={}:{}",
+                FACE_NAMES[face],
+                aspect.name(),
+                machine_reading(aspect, stored)
             )
         })
         .collect::<Vec<_>>()
