@@ -69,6 +69,18 @@
 #     1,000,000 capacity; right-clicking a cable face with the Machine
 #     Reader item places it; the `amount` aspect is selected and an
 #     uncarried machine aspect (`capacity`) is refused.
+#  X  a Machine Reader facing a Coal Generator reads its exact generated FE
+#     (`energies east=amount:N`, unclamped) into the cable channel (clamped
+#     0..15): an unfuelled generator reads 0 (the differential); one coal,
+#     inserted through `/integrateddynamics fuel` (parsed `fuel 1`), loads
+#     for one tick generating 0, then burns 1600 ticks at 20 FE/tick, so
+#     mid-burn `energy` is exactly 20 x the parsed burning ticks and a full
+#     coal reads exactly 32000 (`amount:32000`, channel/probe clamped to 15,
+#     lamp lit, and still 32000 after further ticks: the buffer is full);
+#     the `amount` aspect is selected, and fuelling a cable or with a
+#     non-numeric count is refused with the stored FE unchanged.
+#  X2 right-clicking the Coal Generator with coal puts it in the fuel slot
+#     (parsed `fuel 1`; the coal then loads, `burning` max 1600).
 #
 # SELFTEST=1 flips phase H's expected light level (the World Reader gives 15, the
 # run demands 14): the new family's assertion must FAIL. SELFTEST=A does the same
@@ -81,7 +93,9 @@
 # amount (the cauldron holds 333, the run demands 334): the fluid family's
 # assertion must FAIL. SELFTEST=E flips phase W's expected charge (the
 # battery holds 500000, the run demands 500001): the energy family's
-# assertion must FAIL.
+# assertion must FAIL. SELFTEST=C flips phase X's expected generation (one
+# coal generates exactly 32000 FE, the run demands 32020): the generator
+# family's assertion must FAIL.
 set -Eeuo pipefail
 export LC_ALL=C
 [ -z "${ID_DEBUG:-}" ] || set -x
@@ -112,6 +126,7 @@ EXPECT_LONG=${EXPECT_LONG:-3000000000}
 EXPECT_INV=${EXPECT_INV:-7}
 EXPECT_FLUID=${EXPECT_FLUID:-333}
 EXPECT_ENERGY=${EXPECT_ENERGY:-500000}
+EXPECT_GEN=${EXPECT_GEN:-32000}
 case "$SELFTEST" in
     1) EXPECT_WORLD_LIGHT=14 ;;   # the World Reader reads 15; H must fail
     A|a) EXPECT_A=14 ;;           # the Redstone Reader reads 15; A must fail
@@ -120,6 +135,7 @@ case "$SELFTEST" in
     I|i) EXPECT_INV=8 ;;          # the chest holds 7 items; U must fail
     F|f) EXPECT_FLUID=334 ;;      # the cauldron holds 333 mB; V must fail
     E|e) EXPECT_ENERGY=500001 ;;  # the battery holds 500000 FE; W must fail
+    C|c) EXPECT_GEN=32020 ;;      # one coal generates 32000 FE; X must fail
 esac
 
 [ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL (run launcher-game.sh env <mod>)" >&2; exit 1; }
@@ -362,6 +378,27 @@ batt_charge() { # batt_charge AMOUNT EXPECTED LABEL: insert, then parse the stor
     ctl wait 12 >/dev/null
     batt_exact
     [ "$BAT_ENERGY" = "$2" ] || fail "$3: the battery holds $BAT_ENERGY, expected $2"
+}
+
+# Coal Generator helpers (slice 8): the generator the Machine Reader faces,
+# in the End at XG/YG/ZG; its reader cable is one west of it.
+XG=$((X0 + 10))
+YG=$Y
+ZG=-4
+gen_exact() { # parse the generator readout (`energy N fuel N burning B/M`)
+    local line
+    line=$(newest 'Coal Generator at ')
+    echo "  ${line:-no generator reply}" >&2
+    local parsed
+    parsed=$(sed -n 's/.*: energy \([0-9][0-9]*\) fuel \([0-9][0-9]*\) burning \([0-9][0-9]*\)\/\([0-9][0-9]*\).*/\1 \2 \3 \4/p' <<<"${line:-}")
+    read -r GEN_ENERGY GEN_FUEL GEN_BURNING GEN_MAX <<<"$parsed"
+    [ -n "${GEN_ENERGY:-}" ] || fail "the generator readout did not parse: ${line:-no reply}"
+}
+
+gen_info() { # gen_info X Y Z
+    say "integrateddynamics info $1 $2 $3"
+    ctl wait 12 >/dev/null
+    gen_exact
 }
 
 expect_value() { # expect_value VALUE STATUS LABEL
@@ -909,6 +946,114 @@ run() {
         *) fail "the right click did not place the machine reader on the west face: ${ene_parts:-no reply}" ;;
     esac
 
+    echo "== X: a Machine Reader reads a Coal Generator's exact generated FE (channel clamped) =="
+    set_block $((XG - 3)) $YG $ZG "minecraft:redstone_lamp"
+    set_block $((XG - 2)) $YG $ZG "integrateddynamics:cable[part_west=writer]"
+    set_block $((XG - 1)) $YG $ZG "integrateddynamics:cable"
+    set_block "$XG" $YG "$ZG" "integrateddynamics:coal_generator"
+    ctl wait 10 >/dev/null
+    part_cmd $((XG - 1)) $YG $ZG east machine_reader
+    ctl wait 10 >/dev/null
+    info $((XG - 1)) $YG $ZG
+    expect_value 0 inactive "X (unfuelled generator channel)"
+    ene_exact
+    expect_ene 0 "X (unfuelled generator differential)"
+    probe $((XG - 3)) $YG $ZG
+    [ "$PROBE_VALUE" = "0" ] || fail "X: the probe at the lamp reads $PROBE_VALUE, expected 0"
+    lamp_dark $((XG - 3)) $YG $ZG "X (unfuelled generator)"
+    gen_info "$XG" $YG "$ZG"
+    [ "$GEN_ENERGY" = "0" ] || fail "X: a fresh generator holds $GEN_ENERGY FE, expected 0"
+    [ "$GEN_FUEL" = "0" ] || fail "X: a fresh generator holds $GEN_FUEL fuel, expected 0"
+    say "integrateddynamics fuel $XG $YG $ZG 1"
+    ctl wait 12 >/dev/null
+    gen_exact
+    [ "$GEN_FUEL" = "1" ] || fail "X: the fuel command did not insert one coal (fuel $GEN_FUEL)"
+    [ "$GEN_ENERGY" = "0" ] || fail "X: a just-fuelled generator holds $GEN_ENERGY FE, expected 0"
+    # One load tick generates 0 and puts the coal into `burning`; every later
+    # tick adds exactly 20 FE and one burning tick. The relation is exact at
+    # any read tick, so it is asserted, not a guessed tick count.
+    ctl wait 30 >/dev/null
+    gen_info "$XG" $YG "$ZG"
+    [ "$GEN_FUEL" = "0" ] || fail "X: the coal did not load out of the fuel slot (fuel $GEN_FUEL)"
+    [ "$GEN_MAX" = "1600" ] || fail "X: the burning coal's duration is $GEN_MAX, expected 1600"
+    [ "$GEN_BURNING" -gt 0 ] || fail "X: the coal is not burning ($GEN_BURNING)"
+    [ "$GEN_ENERGY" -eq $((20 * GEN_BURNING)) ] \
+        || fail "X: mid-burn energy $GEN_ENERGY is not 20 x burning $GEN_BURNING"
+    info $((XG - 1)) $YG $ZG
+    expect_value 15 active "X (burning generator clamped channel)"
+    probe $((XG - 3)) $YG $ZG
+    [ "$PROBE_VALUE" = "15" ] || fail "X: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XG - 3)) $YG $ZG "X (burning)"
+    # Burn the coal out: 1 load tick + 1600 burning ticks at 20 FE is exactly
+    # the 32000 FE buffer capacity, after which the state is stable.
+    local gen_ticks=0
+    while [ "$GEN_ENERGY" != "32000" ] && [ "$gen_ticks" -lt 30 ]; do
+        ctl wait 100 >/dev/null
+        gen_info "$XG" $YG "$ZG"
+        gen_ticks=$((gen_ticks + 1))
+    done
+    [ "$GEN_ENERGY" = "32000" ] || fail "X: one coal generated $GEN_ENERGY FE, expected 32000"
+    [ "$GEN_FUEL" = "0" ] || fail "X: the spent generator holds $GEN_FUEL fuel, expected 0"
+    [ "$GEN_BURNING" = "0" ] || fail "X: the spent generator is still burning ($GEN_BURNING)"
+    [ "$GEN_MAX" = "0" ] || fail "X: the spent generator's burn max is $GEN_MAX, expected 0"
+    info $((XG - 1)) $YG $ZG
+    expect_value 15 active "X (generated clamped channel)"
+    ene_exact
+    expect_ene "$EXPECT_GEN" "X (generated exact)"
+    probe $((XG - 3)) $YG $ZG
+    [ "$PROBE_VALUE" = "15" ] || fail "X: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XG - 3)) $YG $ZG "X (generated)"
+    say "integrateddynamics aspect $((XG - 1)) $YG $ZG east amount"
+    ctl wait 8 >/dev/null
+    local gen_reply
+    gen_reply=$(newest '\): aspect ')
+    echo "  ${gen_reply:-no aspect reply}" >&2
+    case "$gen_reply" in
+        *"aspect amount"*) ;;
+        *) fail "X: the aspect command did not report amount: ${gen_reply:-no reply}" ;;
+    esac
+    say "integrateddynamics fuel $((XG - 1)) $YG $ZG 1"
+    ctl wait 12 >/dev/null
+    local gen_refusal
+    gen_refusal=$(newest 'no Coal Generator')
+    case "$gen_refusal" in
+        *"no Coal Generator there"*) echo "  $gen_refusal" >&2 ;;
+        *) fail "X: fuelling a cable was not refused: ${gen_refusal:-no reply}" ;;
+    esac
+    say "integrateddynamics fuel $XG $YG $ZG lots"
+    ctl wait 12 >/dev/null
+    gen_refusal=$(newest 'invalid coal generator fuel')
+    case "$gen_refusal" in
+        *"invalid coal generator fuel"*) echo "  $gen_refusal" >&2 ;;
+        *) fail "X: an invalid fuel count was not refused: ${gen_refusal:-no reply}" ;;
+    esac
+    ctl wait 40 >/dev/null
+    gen_info "$XG" $YG "$ZG"
+    [ "$GEN_ENERGY" = "32000" ] || fail "X: the refusals or further ticks changed the generator to $GEN_ENERGY FE, expected 32000"
+    echo "== X2: right-clicking the Coal Generator with coal fuels it =="
+    set_block "$XG" $((Y + 1)) "$ZG" "integrateddynamics:coal_generator"
+    ctl command "item replace entity @s hotbar.0 with minecraft:coal 2" >/dev/null
+    ctl select 1 >/dev/null
+    ctl wait 4 >/dev/null
+    ctl command "execute in minecraft:the_end run tp @s $((XG - 2)).5 $Y $ZG.5" >/dev/null
+    ctl wait 8 >/dev/null
+    aim=$(ctl look-at-block "$XG" $((Y + 1)) "$ZG" west 2>&1) \
+        || fail "cannot aim at the second generator's west face: $(tr -d '\n' <<<"$aim" | cut -c1-300)"
+    reply=$(ctl interact "$XG" $((Y + 1)) "$ZG" west 2>&1) \
+        || fail "ctl interact on the second generator's west face failed: $(tr -d '\n' <<<"$reply" | cut -c1-300)"
+    ctl wait 8 >/dev/null
+    local coal_reply
+    coal_reply=$(newest 'coal in the Coal Generator')
+    echo "  ${coal_reply:-no coal reply}" >&2
+    case "$coal_reply" in
+        *"coal in the Coal Generator (fuel 1)"*) ;;
+        *) fail "the right click did not put the coal in the generator: ${coal_reply:-no reply}" ;;
+    esac
+    gen_info "$XG" $((Y + 1)) "$ZG"
+    [ "$GEN_MAX" = "1600" ] || fail "X2: the clicked coal did not load (burning max $GEN_MAX)"
+    [ "$GEN_ENERGY" -eq $((20 * GEN_BURNING)) ] \
+        || fail "X2: energy $GEN_ENERGY is not 20 x burning $GEN_BURNING"
+
     echo "== slice 2: the World Reader, in a roofed Overworld chamber =="
     world_arena
     world_scene
@@ -1034,4 +1179,4 @@ run() {
 launch
 run
 
-echo "PASS: a Redstone Reader and a World Reader fed a Logic Cable network and a Redstone Writer emitted the strongest reading; a Redstone Reader fed a cable network lit a lamp at level ${EXPECT_A}; the World Reader read light ${EXPECT_WORLD_LIGHT}, rain/clear/thunder, day and night, a placed world-reader item and its default aspect, and the two refusals; a Variable Card in a Variable Store held integer:$EXPECT_TYPED exact through the cable network (probe $EXPECT_TYPED), integer 42 exact with the channel clamped to 15, boolean true/false exact, a negative integer exact, the two typed refusals, and long:$EXPECT_LONG exact with the channel clamped to 15 (probe 15), i64-max long exact, a negative long exact with channel 0, and an overflowing long refused with the stored value unchanged; an Inventory Reader counted a chest exact (empty 0, ${EXPECT_INV} items at the cable and probe, 25 items exact with the channel clamped to 15, cleared 0), placed by right-click, with its aspect selected and an uncarried aspect refused; a Fluid Reader read a water cauldron exact (empty 0, ${EXPECT_FLUID} mB at level 1 and 1000 mB at level 3 with the channel/probe clamped to 15, emptied 0), placed by right-click, with its aspect selected and an uncarried aspect refused; a Machine Reader read an Energy Battery exact (empty 0, charged ${EXPECT_ENERGY} FE with the channel/probe clamped to 15, over-capacity clamped to 1000000), placed by right-click, with its aspect selected and an uncarried aspect refused"
+echo "PASS: a Redstone Reader and a World Reader fed a Logic Cable network and a Redstone Writer emitted the strongest reading; a Redstone Reader fed a cable network lit a lamp at level ${EXPECT_A}; the World Reader read light ${EXPECT_WORLD_LIGHT}, rain/clear/thunder, day and night, a placed world-reader item and its default aspect, and the two refusals; a Variable Card in a Variable Store held integer:$EXPECT_TYPED exact through the cable network (probe $EXPECT_TYPED), integer 42 exact with the channel clamped to 15, boolean true/false exact, a negative integer exact, the two typed refusals, and long:$EXPECT_LONG exact with the channel clamped to 15 (probe 15), i64-max long exact, a negative long exact with channel 0, and an overflowing long refused with the stored value unchanged; an Inventory Reader counted a chest exact (empty 0, ${EXPECT_INV} items at the cable and probe, 25 items exact with the channel clamped to 15, cleared 0), placed by right-click, with its aspect selected and an uncarried aspect refused; a Fluid Reader read a water cauldron exact (empty 0, ${EXPECT_FLUID} mB at level 1 and 1000 mB at level 3 with the channel/probe clamped to 15, emptied 0), placed by right-click, with its aspect selected and an uncarried aspect refused; a Machine Reader read an Energy Battery exact (empty 0, charged ${EXPECT_ENERGY} FE with the channel/probe clamped to 15, over-capacity clamped to 1000000), placed by right-click, with its aspect selected and an uncarried aspect refused; a Machine Reader read a Coal Generator exact (unfuelled 0, one coal burned 20 FE/tick to ${EXPECT_GEN} FE with the channel/probe clamped to 15, the fuel refusals leaving 32000 unchanged), and right-clicking it with coal fuelled it"

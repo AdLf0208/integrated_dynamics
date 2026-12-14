@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "integrateddynamics:block/coal_generator"
+    }
+  }
+}

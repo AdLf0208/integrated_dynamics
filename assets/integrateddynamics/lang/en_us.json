@@ -10,5 +10,6 @@
   "itemGroup.integrateddynamics.integrateddynamics": "Integrated Dynamics",
   "item.integrateddynamics.part_fluid_reader": "Fluid Reader",
   "block.integrateddynamics.energy_battery": "Energy Battery",
-  "item.integrateddynamics.part_machine_reader": "Machine Reader"
+  "item.integrateddynamics.part_machine_reader": "Machine Reader",
+  "block.integrateddynamics.coal_generator": "Generator"
 }

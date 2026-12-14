@@ -1,4 +1,4 @@
-# Integrated Dynamics → Horizon (slices 1–7)
+# Integrated Dynamics → Horizon (slices 1–8)
 
 A Horizon port of **Integrated Dynamics 1.38.2** (`CyclopsMC/IntegratedDynamics`,
 **MIT**), Minecraft 1.21.1 NeoForge, from the exact ATM10 pack jar.
@@ -46,6 +46,15 @@ reads 0. The Machine Reader is saved in the cable's block entity rather than
 a blockstate value (a seventh part value on six faces would exceed the pin's
 block-state limit), so it has no part model on the cable yet.
 
+**Slice 8 adds the Coal Generator:** a Coal Generator block burns coal at
+upstream's 20 FE per tick (one load tick per coal, then its 1600-tick smelting
+duration) into a declared 32,000 FE buffer — exactly one coal's generation —
+that a facing Machine Reader reads like the Energy Battery. Upstream instead
+pushes each tick's FE straight to its network or neighbours and stores none;
+the accumulation here is this port's recorded minimum shape. Coal goes in by
+right-click or `/integrateddynamics fuel`, up to the 64-coal slot; its exact
+stored FE reads back in `/integrateddynamics info` like the battery's.
+
 What is not here: the logic programmer, materializer, proxy, delay, every other
 typed value (string, list, double, NBT, operators), the other part families,
 the remaining machines, the menril resource chain beyond the crystallized chunk the
@@ -58,7 +67,7 @@ One flat `.hmod` (Horizon mod API 0.2), content and code together:
 
 ```text
 integrateddynamics.hmod
-  horizon-mod.toml   the manifest and the only identity (0.2.7)
+  horizon-mod.toml   the manifest and the only identity (0.2.8)
   Cargo.toml         horizon-mod-api from .horizon/sdk/ (fetched, never shipped)
   src/lib.rs         the one #[mod_api::horizon_mod] impl Hooks + the cable's Parts
   src/runtime.rs     the pure cable and World Reader rules

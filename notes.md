@@ -1,4 +1,4 @@
-# Integrated Dynamics → Horizon (slices 1–7)
+# Integrated Dynamics → Horizon (slices 1–8)
 
 Port of **Integrated Dynamics 1.38.2** (`CyclopsMC/IntegratedDynamics`, **MIT**
 per the jar's `META-INF/neoforge.mods.toml`), Minecraft 1.21.1 NeoForge, from
@@ -10,19 +10,21 @@ Provenance, the jar inventory and the upstream behaviour:
 [`FINDINGS.md`](FINDINGS.md). The jar is kept at
 `ports/_shared/carry-work/integrateddynamics/`.
 
-**Package version 0.2.7** — slice 7 (the Energy Battery and the Machine Reader's energy
-`amount` aspect) on the **recut pin
+**Package version 0.2.8** — slice 8 (the Coal Generator, burning coal into a declared
+energy buffer a facing Machine Reader reads) on the **recut pin
 `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** + horizon-mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0` (the 2026-12-09 campaign pin; slice 6's 0.2.6 added
 the Fluid Reader, slice 5's 0.2.5 the Inventory Reader, slice 4's 0.2.4 the `long` typed value,
 slice 3's 0.2.3 the Variable Store minimum at the same pin, slice 2's 0.2.2 was built at the
-retired `0a875da`, 0.2.0/0.2.1 at `0b14f8a`). `src/runtime.rs` grew by slices 3–7's rules; a new
+retired `0a875da`, 0.2.0/0.2.1 at `0b14f8a`; slice 7's 0.2.7 added the Energy Battery).
+`src/runtime.rs` grew by slices 3–8's rules; a new
 slice is the recorded reason to extend it
 ([slice 3](#slice-3--recut-to-11cd443-the-variable-store-minimum),
 [slice 4](#slice-4-the-long-typed-value),
 [slice 5](#slice-5-the-inventory-reader-count),
 [slice 6](#slice-6-the-fluid-reader-amount),
-[slice 7](#slice-7-the-energy-battery-and-the-machine-reader)).
+[slice 7](#slice-7-the-energy-battery-and-the-machine-reader),
+[slice 8](#slice-8-the-coal-generator)).
 
 **Class + tier:** `content` / **`deep`** (ledger row; provenance
 `ports/_shared/source-map/atm10-sources.csv`). Approach per Horizon's
@@ -137,9 +139,9 @@ of it; what it would have provided and how the slice avoids it:
    `getConsumptionRate`);
 5. the **menril resource chain** (log/wood/chunk smelting/squeezer/basin) beyond
    the crystallized chunk the cable recipe needs;
-6. the **machines** (coal generator, energy battery auto-export/variable
-   capacity, squeezer/drying basin) — the Energy Battery's buffer minimum
-   shipped in slice 7;
+6. the **machines** (energy battery auto-export/variable capacity,
+   squeezer/drying basin) — the Energy Battery's buffer minimum shipped in
+   slice 7 and the Coal Generator in slice 8;
 7. the multipart cable **renderer** (arms, facades, lit tint, part animations);
 8. per-face channels (upstream one variable per reader) — this slice is one
    channel per network, the maximum reading.
@@ -657,21 +659,125 @@ the FLUIDS route slices 5–6 proved. String and list stay
    compute-then-reply) and a clippy `question-mark` (the `let…else` in the
    machine placement became `?`).
 
+## Slice 8: the Coal Generator
+
+**Chosen from** gap 2/6 (the other machine whose stored FE the Machine Reader
+can now face), gate-first at pin `11cd443` (logged in
+`ports/_shared/evidence/integrateddynamics-coalgenerator/gate.log`). Upstream
+at tag `1.21.1-1.38.2` (commit `807508c12286c26dd7d97b059bdb450f18af6ca8`):
+`BlockEntityCoalGenerator.java` persists only `currentlyBurningMax` and
+`currentlyBurning` (:48-51) and stores **no** energy — its `IEnergyStorage`
+stub answers 0/false everywhere (:141-169) and each burning tick pushes
+20 FE (`ENERGY_PER_TICK` :43-46, config default 20) to its network or
+neighbours (:113-135, :182-212). Fuel time is the item's smelting burn time
+(:137-139; coal = 1600 ticks), the first tick after a fuel item loads
+generates 0 and later ticks generate 20 each (:197-209), and burning pauses
+while energy cannot be added (:182-196). The pin declares the battery shape
+slice 7 proved: `Registrar::block_energy` with a `ModEnergyBuffer` whose
+amount lives in the block entity's saved compound as the int `energy`; a
+buffer with no insert faces and extract faces on every side still answers
+`amount` per side through the `ENERGY` capability. Census (recounted before
+any e2e): cable 46,656 states unchanged (the Machine Reader stays the
+saved-flag encoding), the generator block 1 state (stone template, no
+facing/lit properties), all within the 65,536-state block limit. String and
+list stay `blocked(typed-value: value-types)` and were not attempted.
+
+### What the slice does
+
+- **`integrateddynamics:coal_generator`** — the jar's Generator block (its
+  orientable block model, item model, front/side textures and self-drop loot
+  carried; lang "Generator"), with a block entity holding the saved `energy`
+  int, the fuel slot (`fuel`, cap 64) and burn progress
+  (`burning`/`burning_max`), and a declared `block_energy` buffer: capacity
+  32,000 FE (exactly one coal's 1600 ticks x 20 FE, derived from upstream's
+  constants), max insert 0 with no insert faces (upstream receives nothing),
+  max extract 20 per call with extract faces on every side (the handler
+  answers per side, so the Machine Reader reads it). `/integrateddynamics
+  info <pos>` on a generator reports `energy N fuel N burning B/M` exact.
+- **Fuel insert** — right-clicking the generator with coal puts one coal in
+  the slot (consumed outside creative; a full slot refuses), and
+  `/integrateddynamics fuel <pos> <count>` (operator-only) inserts coal
+  clamped to the 64 cap, replying with the parsed readout. Coal only.
+- **Burn tick** — the generator's block-entity tick queues it; at
+  `level_tick_post`, before the cable recompute of the same tick, the burn
+  runs: a full buffer pauses both load and burn (upstream's can-add gate
+  mapped to buffer room), a burning coal adds 20 FE and one burning tick
+  (a finished coal resets to idle), and an idle generator with fuel loads
+  one coal (its smelting duration resolved from the pin's `item_burn_time`,
+  falling back to the vanilla 1600) generating nothing that tick.
+- **Through the cable network** — no reader code changed: the facing Machine
+  Reader reads the generator's buffer through the same `ENERGY` route as
+  the battery, reports the exact generated FE unclamped in
+  `energies east=amount:N`, and the channel clamps to 15, exactly as in
+  slice 7.
+
+### Deliberate deviations
+
+| Upstream | Here | Why |
+|---|---|---|
+| Stores 0 FE and pushes 20 FE/tick to its ID network or neighbours; a facing Machine Reader reads amount 0 | generated FE accumulates in the declared 32,000 FE buffer, which the facing Machine Reader reads exact | the brief's minimum shape (the battery route slice 7 proved); push-to-neighbours and the network element have no pin surface in this slice |
+| Fuel slot is a GUI container slot (any fuel, lava-bucket remainder kept) | coal only, by right-click (`fuel <count>` harness command); no menu/screen | the screen is gap 3; other fuels and remainders are not carried |
+| Block states `facing` x `lit` (8 states); `lit` mirrors burning | no state properties (1 state), the variablestore/battery pattern; the `_on` model is not carried | orientation/lit are cosmetic here and the census keeps the block at 1 state |
+| Burn/load pause while neighbours/network cannot take 20 FE | pause while the 32,000 buffer cannot take 20 more | the same gate mapped to the buffer (see the stored-FE deviation) |
+| Recipe: shapeless energy battery + furnace | not carried | the harness has no crafting-table assertion surface (headless click-slot needs a renderer) |
+| A broken generator's contents | self-drop loot only | as the battery's charge-preserving drop (slice 7) |
+
+### Coverage (slice 8)
+
+| family in the jar | state | where |
+|---|---|---|
+| `coal_generator` block + declared buffer + block entity | **tested** | e2e X (setblock place, `info` exact `energy 0 fuel 0 burning 0/0` fresh) |
+| coal fuel insert, parsed (operator command) | **tested** | e2e X (`fuel … 1` → reply `energy 0 fuel 1 burning 0/0`) |
+| coal fuel insert by right-click | **tested** | e2e X2 (click reply `coal in the Coal Generator (fuel 1)`; the coal then loads, `burning` max 1600, `energy` exactly 20 x burning) |
+| burn arithmetic (load tick 0, then 20 FE/tick) | **tested** | e2e X (mid-burn `energy 900 fuel 0 burning 45/1600`: 900 = 20 x 45) |
+| one coal fully burned, exact generation | **tested** | e2e X (burns out to `energy 32000 fuel 0 burning 0/0`, still 32000 after further ticks: the buffer is full) |
+| Machine Reader `amount` on the generator, exact + clamped | **tested** | e2e X (`energies east=amount:32000`, cable value 15, probe 15, lamp lit) |
+| unfuelled generator differential | **tested** | e2e X (fresh generator: exact `amount:0`, channel/probe 0, lamp dark, generator `energy 0`) |
+| `/integrateddynamics fuel` refusals | **tested** | e2e X (`no Coal Generator there` on a cable, `invalid coal generator fuel: lots`, stored 32000 FE unchanged) |
+| `/integrateddynamics aspect` on the facing machine face | **tested** | e2e X (`aspect amount` accepted and reported) |
+| cable network, readers and Energy Battery (slices 1–7) | **tested same run** | e2e A–G, Q/R/S, T, U/U2, V/V2, W/W2, H–P on the 0.2.8 bytes |
+| other fuels (charcoal, wood, lava bucket + remainder), push-to-neighbours/network element, GUI screen, `facing`/`lit` states | **not ported** | see deviations; coal is the gated minimum |
+| machine aspects `capacity`, `fillratio`, booleans, temperature/recipe/operator families | **not ported** | `capacity` is refused by name in e2e W; typed aspects stand blocked |
+| the Coal Generator recipe | **not carried** | no crafting assertion surface in this harness (see deviations) |
+| string/list and every other typed value | **blocked(typed-value: value-types)** | unchanged; refused by name in e2e S |
+
+### Red → green (slice 8, TDD)
+
+Adopted from the predecessor session and re-verified on the final bytes:
+**red** `sdk-test-red-forwarded.log` (in
+`ports/_shared/evidence/integrateddynamics-coalgenerator/`) — the
+`CoalGenerator` tests against the 0.2.8 manifest failed with 27 errors
+(`E0433`/`E0425`, exit 101, forwarded with `BUILD_LOCAL` unset). **Green**:
+`CoalGenerator` + `GENERATOR_FE_PER_TICK`/`GENERATOR_CAPACITY`/
+`GENERATOR_FUEL_MAX`/`COAL_BURN_TICKS`, the generator block, buffer
+declaration, fuel insert and burn tick — 47 tests pass forwarded on the
+final sources (`sdk-test-forwarded3.log`; the `env -C` form failed exit 125
+forwarded first, the slice-6 precedent, then the port-cwd form ran).
+Adoption note: this session re-ran the test step because the predecessor's
+green log predates its scoped-local `cargo fmt` (forwarded `--check` had
+failed exit 1 with diffs, `sdk-fmt-forwarded.log`, then scoped-local fmt
+clean, `sdk-fmt-local.log`); the forwarded `--check` is clean on the final
+bytes (`sdk-fmt-forwarded2.log`).
+
 ## Next slice
 
-From gap 2/6: the **coal generator** — upstream's other machine whose stored
-FE the Machine Reader can now face (`BlockEntityCoalGenerator`, burning coal
-into a declared buffer the cable network reads through the same `ENERGY`
-route). Gate first: upstream generator burn/buffer semantics cited file+line,
-the pin buffer declaration for its block, and the cable census (the generator
-adds a block, 1 state; the cable's saved-flag Machine Reader encoding is
-unchanged). In-game assertion: fuel it, tick to a known generated FE, assert
-the exact parsed `info` amount on a facing Machine Reader and the clamped
-probe, an unfuelled differential at 0, a `SELFTEST` inversion failing with
-EXIT:1, and every earlier leg (A–G, Q/R/S, T, U/U2, V/V2, W/W2, H–P) green in
-the same run. Absent a surface, record `blocked(<symbol>)` and keep 0.2.7
-green. String and list stay `blocked(typed-value: value-types)`: no carried
-family yet needs their exact read-back beyond the channel.
+From gap 2 (the Machine Reader aspects slice 7 deferred): the **`capacity`
+aspect** — upstream's `INTEGER_ENERGYCAPACITY` (`Aspects.java:643-647`, the
+`EnergyStorage` capacity on the part's side), refused by name since slice 7
+(e2e W) and now facing two declared buffers whose capacities are known
+exactly (the battery's 1,000,000 and the generator's 32,000). Gate first:
+re-cite the upstream aspect and the pin's per-side capacity read beside the
+`amount` read slice 7 proved, and recount the cable census (no new state:
+the aspect name is already saved per face). In-game assertion: on a cable
+facing a charged battery, `/integrateddynamics info` reports the exact
+`capacity:1000000` (unclamped) with the channel/probe clamped to 15, and
+facing the coal generator `capacity:32000`; a `SELFTEST` inversion of either
+parsed capacity fails with EXIT:1 naming the observed value, and every
+earlier leg (A–G, Q/R/S, T, U/U2, V/V2, W/W2, X/X2, H–P) green in the same
+run. Absent a surface, record `blocked(<symbol>)` and keep 0.2.8 green.
+String and list stay `blocked(typed-value: value-types)`: no carried family
+yet needs their exact read-back beyond the channel. (The remaining machines
+of gap 6 — squeezer, drying basin — wait on the menril chain, gap 5.)
 
 ## Pin migration to `0a875da` (2026-11-21)
 
@@ -1043,6 +1149,14 @@ Logs: `ports/_shared/evidence/integrateddynamics/`.
 | **0.2.7 package check** | `cargo horizon-mod check integrateddynamics.hmod` | exit 0, forwarded: `integrateddynamics 0.2.7`, 76413 bytes, SHA-256 above — `integrateddynamics-energybattery/sdk-check-forwarded.log` |
 | **0.2.7 fits** | `cargo horizon-mod fits … --build f1bb66f` | exit 0, `f1bb66f  fits`, forwarded — `integrateddynamics-energybattery/sdk-fits-forwarded.log` |
 | **0.2.7 launcher build** | `launcher-game.sh build integrateddynamics` | forwarded failed exit 127 (relative path) then exit 10 (remote ALSA/udev dev files missing) — the launcher127-10 precedent; scoped-local for that step: `native build nightly-2026-12-06-11cd443 on 11cd443: integrateddynamics 0.2.7` (`native-11cd443-7cc1afac157d`) — `integrateddynamics-energybattery/launcher-build-forwarded.log`, `launcher-build-forwarded2.log`, `launcher-build-local.log` |
+| **0.2.8 tests (coal generator)** | `cargo test` at `11cd443` | **47 passed**, 0 failed (39 runtime + 8 support), forwarded with `BUILD_LOCAL` unset (port-cwd form; the `env -C` form failed exit 125 forwarded first, the slice-6 precedent) — `integrateddynamics-coalgenerator/sdk-test-forwarded3.log` (red: forwarded `sdk-test-red-forwarded.log`, E0433/E0425 ×27 exit 101; adopted from the predecessor session, re-run on the final bytes) |
+| **0.2.8 lints** | `cargo clippy --all-targets -- -D warnings` | exit 0, **0 warnings**, forwarded — `integrateddynamics-coalgenerator/sdk-clippy-forwarded.log` |
+| **0.2.8 formatting** | `cargo fmt --check` | clean, forwarded (forwarded check first failed exit 1 with diffs, `sdk-fmt-forwarded.log`; scoped-local `cargo fmt` for that exact step clean, `sdk-fmt-local.log`; forwarded check clean on the final bytes, `sdk-fmt-forwarded2.log`) |
+| **0.2.8 reproducibility** | `rm -f Cargo.lock` before each build, `cmp` both | **byte-identical** (`d2d0d8af…18abc9b`, 84,776 B) — `integrateddynamics-coalgenerator/build1-forwarded.log`, `build2-forwarded.log` (both forwarded) |
+| **0.2.8 package check** | `cargo horizon-mod check integrateddynamics.hmod` | exit 0, forwarded: `integrateddynamics 0.2.8`, 84776 bytes, SHA-256 above — `integrateddynamics-coalgenerator/sdk-check-forwarded.log` |
+| **0.2.8 fits** | `cargo horizon-mod fits … --build f1bb66f` | exit 0, `f1bb66f  fits`, forwarded without the `HORIZON_SDK_BASE` override (with it, forwarded and scoped-local both failed exit 2 `no SDK release` — `sdk-fits-forwarded.log`, `sdk-fits-local.log`, `sdk-fits-forwarded2.log`) — `integrateddynamics-coalgenerator/sdk-fits-forwarded3.log` |
+| **0.2.8 launcher build** | `launcher-game.sh build integrateddynamics` | forwarded failed exit 10 (remote ALSA/udev dev files missing; the launcher127-10 precedent) — scoped-local for that step: `native build nightly-2026-12-06-11cd443 on 11cd443: integrateddynamics 0.2.8` (`native-11cd443-4314efd59d46`) — `integrateddynamics-coalgenerator/launcher-build-forwarded.log`, `launcher-build-local.log` |
+| **0.2.8 verify-package** | `verify-sdk-package.py integrateddynamics` | 1/1 verified, exit 0 (84776 B, 91 entries, 47 tests) — `integrateddynamics-coalgenerator/verify-package.log` |
 | **0.2.2 tests** | `cargo test` at `0a875da` | **24 passed**, 0 failed (16 runtime + 8 support) — `sdk-test.log` |
 | **0.2.2 lints** | `cargo clippy --all-targets -- -D warnings` | exit 0, **0 warnings** — `sdk-clippy.log` |
 | **0.2.2 formatting** | `cargo fmt --check` | clean — `sdk-fmt.log` |
@@ -1138,6 +1252,14 @@ Reader item with its block/item models and two carried textures; the cable
 blockstate enum is unchanged — the Machine Reader is the saved-flag part),
 no `Cargo.lock` inside, built twice byte-identical forwarded at `11cd443`.
 
+**0.2.8 deliverable:** `ports/integrateddynamics/integrateddynamics.hmod`,
+**84,776 B**, SHA-256
+`d2d0d8af3724f11ab08d710c0fbbaeb6ba0d9c88c9f6c53a56c983c5e18abc9b`,
+**91 entries** (the 0.2.7 trees plus the Coal Generator block, its block and
+item models, its two carried textures, block definition and loot table; the
+cable blockstate enum is unchanged), no `Cargo.lock` inside, built twice
+byte-identical forwarded at `11cd443`.
+
 ### The in-game ladder
 
 `ports/tools/launcher-game.sh build integrateddynamics` (Nightly `0a875da`,
@@ -1215,6 +1337,21 @@ canonical `sdk-test.log` now carries this slice's 43-test forwarded log):
 | control: the same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-energybattery-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
 | forwarded e2e attempt (scoped-local followed, launcher env) | `integrateddynamics-energybattery/e2e-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
 
+Fresh legs on the 0.2.8 bytes (`11cd443` launcher game, logs in
+`integrateddynamics-coalgenerator/`, copies as `e2e-coalgenerator-*.log` in
+`repin-11cd443/`; the forwarded-pull hazard protocol held — backups taken
+before every forwarded pull, `restore-hazard.sh` + hash-check + both gates
+re-run after each, and the canonical `sdk-test.log` now carries this slice's
+47-test forwarded log with `backup-sdk-test.log` and `baseline-hashes.txt`
+updated to its sha):
+
+| Leg | Log | Result |
+|---|---|---|
+| package leg | `e2e-default.log` | **PASS** + `EXIT:0`: A–G (redstone), Q–S (typed store), T (long), U (inventory), V (fluid), W (energy battery), X (coal generator: unfuelled `energies east=amount:0` differential with probe 0, fuel parsed `fuel 1`, mid-burn `energy 900 burning 45/1600` = 20 x 45, one coal burned out to exact `amount:32000` with channel/probe clamped 15, still 32000 after ticks and after the fuel refusals; X2 right-click coal `fuel 1` then `energy 660 burning 33/1600`), H–P (World Reader six aspects) — same run |
+| selftest: `SELFTEST=C` (phase X demands 32020; one coal generates 32000) | `e2e-selftest.log` | **FAIL** `X (generated exact): the exact stored energy is 32000, expected 32020` + `EXIT:1` |
+| control: the same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
+| forwarded e2e attempt (scoped-local followed, launcher env) | `integrateddynamics-coalgenerator/e2e-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
+
 Harness facts this leg taught (kept for the next slice):
 
 - `ctl messages` lists chat **newest first**; `grep -m1`/`head -1` is the reply
@@ -1272,12 +1409,30 @@ chunk, the multipart renderer, per-face channels). Recorded for this migration a
   seventh value is 117,649 states, over the same limit, so the part lives in
   the cable's saved compound (`machine_<face>`) and shows no model on the
   cable; its placed part, aspect and exact readout are all in `info`;
+- the Coal Generator accumulates its generated FE in a declared 32,000 FE
+  buffer (slice 8) where upstream stores 0 and pushes 20 FE/tick to its
+  network or neighbours: no push, no network element, coal-only fuel by
+  click or the operator `fuel` command, no GUI screen and no `facing`/`lit`
+  states (the block is 1 state); its recipe is not carried (no crafting
+  assertion surface in this harness);
 - `src/support.rs` carries 8 tests (the state-string parser, the cell budget, the
   chunk guard); the rest of the glue is exercised in game (the e2e).
 
 ## Changelog for the resubmission
 
-> Version 0.2.7 adds slice 7, the Energy Battery and the Machine Reader: a new
+> Version 0.2.8 adds slice 8, the Coal Generator: a new machine block that
+> burns coal at upstream's rate (20 FE per tick after a one-tick load, 1600
+> ticks per coal) into a declared energy buffer of exactly one coal's
+> generation (32000 FE), which a facing Machine Reader reads through the
+> same energy route as the Energy Battery. The exact generated FE reads
+> back in the info readout (energies east=amount:N, unclamped) while an
+> adjacent cable network carries it clamped to 15: an unfuelled generator
+> reads 0, mid-burn the stored FE is exactly 20 times the burning ticks,
+> and one coal burned out reads exact 32000. Coal goes in by right-click
+> or the operator fuel command (coal only, no GUI screen yet), and the
+> generator pushes nothing to neighbours (upstream's push is not carried).
+> Proven in game on the 0.2.8 bytes in the same run as every earlier leg;
+> SELFTEST=C inverts the generated-FE expectation and fails. Version 0.2.7 adds slice 7, the Energy Battery and the Machine Reader: a new
 > machine block storing FE in a declared energy buffer (upstream's 1,000,000 FE
 > default capacity, charged through the pin's energy capability) and a new cable
 > part that reads the stored amount on its face (upstream's amount aspect). The

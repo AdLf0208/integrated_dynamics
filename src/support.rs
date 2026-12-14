@@ -19,19 +19,21 @@ use std::sync::Mutex;
 use mod_api::{
     BlockChangedEvent, BlockEntityEvent, BlockEntityTickEvent, BlockKey, BlockSignalEvent,
     BlockState, Command, CommandArgumentValue, CommandInvocation, Compound, Direction, ENERGY,
-    FLUIDS, Flow, Host, HostTransaction, ITEMS, InteractionResult, IsSignalSourceEvent, ItemPlace,
-    ItemResource, LevelHost, LevelRef, LevelSide, LightLayer, ModEnergyBuffer, NeighbourUpdate,
-    RegisterCommandsEvent, Registrar, RunModCommandEvent, ServerHost, Tag, Text, UseItemOnEvent,
+    FLUIDS, Flow, Host, HostTransaction, ITEMS, Identifier, InteractionResult, IsSignalSourceEvent,
+    ItemKey, ItemPlace, ItemResource, LevelHost, LevelRef, LevelSide, LightLayer, ModEnergyBuffer,
+    NeighbourUpdate, RegisterCommandsEvent, Registrar, RunModCommandEvent, ServerHost, Tag, Text,
+    UseItemOnEvent,
 };
 
 use crate::runtime::{
-    BATTERY_CAPACITY, FACE_COUNT, FACE_NAMES, FluidAspect, InventoryAspect, MachineAspect, Part,
-    PartSlots, Pos, TypedValue, WorldAspect, WorldView, battery_energy_per_tick, channel_value,
+    BATTERY_CAPACITY, COAL_BURN_TICKS, CoalGenerator, FACE_COUNT, FACE_NAMES, FluidAspect,
+    GENERATOR_CAPACITY, GENERATOR_FE_PER_TICK, InventoryAspect, MachineAspect, Part, PartSlots,
+    Pos, TypedValue, WorldAspect, WorldView, battery_energy_per_tick, channel_value,
     collect_network, face_of_normal, fluid_reading, fluid_redstone_level, inventory_reading,
     inventory_redstone_level, is_signal_source, machine_reading, machine_redstone_level,
     neighbours, signal_for_face, status_for, world_reading,
 };
-use crate::{BATTERY, CABLE, CARD, STORE};
+use crate::{BATTERY, CABLE, CARD, GENERATOR, STORE};
 
 /// The cable block entity's saved channel value.
 const VALUE_TAG: &str = "value";
@@ -43,11 +45,19 @@ const VAR_KIND_TAG: &str = "var_kind";
 const VAR_INT_TAG: &str = "var_int";
 const VAR_BOOL_TAG: &str = "var_bool";
 const VAR_LONG_TAG: &str = "var_long";
-/// An Energy Battery's saved amount, under the pin buffer's own key: the int
+/// A declared buffer's saved amount, under the pin buffer's own key: the int
 /// `energy` in the block entity's saved compound is where `SimpleEnergyHandler`
-/// (and the pin's `ENERGY` capability) keeps the charge, so the battery info
-/// readout and the capability read the same value.
-const BATTERY_ENERGY_TAG: &str = "energy";
+/// (and the pin's `ENERGY` capability) keeps the charge, so the Energy Battery
+/// and Coal Generator info readouts and the capability read the same value.
+const ENERGY_TAG: &str = "energy";
+/// A Coal Generator's saved fuel slot and burn progress (`currentlyBurning` /
+/// `currentlyBurningMax` upstream), as ints.
+const GENERATOR_FUEL_TAG: &str = "fuel";
+const GENERATOR_BURNING_TAG: &str = "burning";
+const GENERATOR_BURNING_MAX_TAG: &str = "burning_max";
+/// The one fuel this slice carries (upstream's fuel slot takes any smelting
+/// fuel; charcoal, wood and the lava bucket's remainder are not carried).
+const COAL_ITEM: &str = "minecraft:coal";
 /// A safety cap on one network's cable count (upstream has no limit; a runaway
 /// build must not stall the level tick).
 const MAX_NETWORK: usize = 1024;
@@ -97,6 +107,10 @@ struct State {
     /// Cables whose block entity ticked this tick, recomputed at the level
     /// tick's end, by dimension name (`minecraft:overworld`).
     queued: HashSet<(&'static str, Pos)>,
+    /// Coal Generators whose block entity ticked this tick, burned at the level
+    /// tick's end (before the cables recompute, so a facing Machine Reader
+    /// sees this tick's generation), by dimension name.
+    generators: HashSet<(&'static str, Pos)>,
     /// The channel value each cable last answered, for `block_signal`: that hook
     /// is asked very often and must not read the world, so it reads this
     /// instead. The saved compound stays the truth a reload restores from.
@@ -470,7 +484,7 @@ fn battery_energy_at(host: &dyn Host, level: LevelRef, pos: Pos) -> u32 {
         return 0;
     };
     let data = Tag::Compound(entity.data(host).unwrap_or_default());
-    match data.get(BATTERY_ENERGY_TAG) {
+    match data.get(ENERGY_TAG) {
         Some(Tag::Int(value)) => (*value).max(0) as u32,
         _ => 0,
     }
@@ -493,6 +507,106 @@ pub(crate) fn declare_battery_energy(r: &mut dyn Registrar, block: &BlockKey) {
             extract_faces: [true; 6],
         },
     );
+}
+
+/// Whether the block at `pos` is a Coal Generator.
+fn is_generator(host: &dyn Host, level: LevelRef, pos: Pos) -> bool {
+    level
+        .block(host, pos)
+        .is_some_and(|block| block.id(host) == GENERATOR)
+}
+
+/// The Coal Generator at `pos` as saved in its block entity (its `energy`
+/// buffer amount, fuel slot and burn progress; see `runtime::CoalGenerator`).
+fn generator_at(host: &dyn Host, level: LevelRef, pos: Pos) -> CoalGenerator {
+    let Some(entity) = host.block_entity(level, pos) else {
+        return CoalGenerator::default();
+    };
+    let data = Tag::Compound(entity.data(host).unwrap_or_default());
+    let int_at = |tag: &str| match data.get(tag) {
+        Some(Tag::Int(value)) => *value,
+        _ => 0,
+    };
+    CoalGenerator::load(
+        int_at(ENERGY_TAG),
+        int_at(GENERATOR_FUEL_TAG),
+        int_at(GENERATOR_BURNING_TAG),
+        int_at(GENERATOR_BURNING_MAX_TAG),
+    )
+}
+
+/// Save a Coal Generator's state into its block entity; false when it has no
+/// block entity or the write is refused. Never called during the block
+/// entity's own tick, so the write survives.
+fn set_generator(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    generator: CoalGenerator,
+) -> bool {
+    let Some(entity) = host.block_entity(level, pos) else {
+        return false;
+    };
+    let mut data = Tag::Compound(entity.data(host).unwrap_or_default());
+    let Tag::Compound(entries) = &mut data else {
+        return false;
+    };
+    entries.insert(ENERGY_TAG.into(), Tag::Int(generator.energy()));
+    entries.insert(GENERATOR_FUEL_TAG.into(), Tag::Int(generator.fuel()));
+    entries.insert(GENERATOR_BURNING_TAG.into(), Tag::Int(generator.burning()));
+    entries.insert(
+        GENERATOR_BURNING_MAX_TAG.into(),
+        Tag::Int(generator.burning_max()),
+    );
+    let Tag::Compound(entries) = data else {
+        return false;
+    };
+    entity.merge_data(host, entries).unwrap_or(false)
+}
+
+/// The Coal Generator's declared energy buffer: upstream's generator stores
+/// no energy and pushes 20 FE/tick out (`receiveEnergy`/`extractEnergy` 0,
+/// `canReceive`/`canExtract` false, stored and capacity 0); this slice's
+/// buffer instead accumulates the generated FE for a facing Machine Reader
+/// (see `runtime::GENERATOR_CAPACITY`). No face takes an insert (nothing may
+/// fill it), every face answers the amount and may drain at most one tick's
+/// generation per call — upstream's rate.
+pub(crate) fn declare_generator_energy(r: &mut dyn Registrar, block: &BlockKey) {
+    r.block_energy(
+        block,
+        ModEnergyBuffer {
+            capacity: GENERATOR_CAPACITY,
+            max_insert: 0,
+            max_extract: GENERATOR_FE_PER_TICK,
+            insert_faces: [false; 6],
+            extract_faces: [true; 6],
+        },
+    );
+}
+
+/// Coal's smelting burn duration in ticks, resolved from the pin's fuel
+/// values (`item_burn_time`, the counterpart of upstream's
+/// `getBurnTime(SMELTING)`); the vanilla 1600 when the resolution answers
+/// nothing (see `runtime::COAL_BURN_TICKS`).
+fn coal_burn_ticks(host: &dyn Host) -> i32 {
+    let key: Option<ItemKey> = Identifier::parse(COAL_ITEM)
+        .ok()
+        .and_then(|id| host.item_key(&id));
+    key.and_then(|key| host.item_burn_time(key))
+        .filter(|ticks| *ticks > 0)
+        .unwrap_or(COAL_BURN_TICKS)
+}
+
+/// A Coal Generator's readout, as `info` and the fuel command report it.
+fn generator_line(pos: Pos, generator: CoalGenerator) -> String {
+    let [x, y, z] = pos;
+    format!(
+        "Coal Generator at {x},{y},{z}: energy {} fuel {} burning {}/{}",
+        generator.energy(),
+        generator.fuel(),
+        generator.burning(),
+        generator.burning_max(),
+    )
 }
 
 /// The block-entity key a Machine Reader on `face` is saved under
@@ -584,6 +698,74 @@ pub(crate) fn on_battery_block_entity(
     (event.block == BATTERY).then(Compound::new)
 }
 
+/// A placed Coal Generator gets a block entity for its buffer, fuel slot and
+/// burn progress.
+pub(crate) fn on_generator_block_entity(
+    _level: LevelSide,
+    event: &mut BlockEntityEvent<'_>,
+) -> Option<Compound> {
+    (event.block == GENERATOR).then(Compound::new)
+}
+
+/// One generator tick: queue it for the level tick's end, where the burn runs
+/// (the tick itself writes nothing, as the cable's does).
+pub(crate) fn on_generator_block_entity_tick(
+    host: &mut dyn ServerHost,
+    event: &mut BlockEntityTickEvent<'_>,
+) {
+    let dimension = host.dimension();
+    with_state(|state| state.generators.insert((dimension, event.pos)));
+}
+
+/// Clicking a Coal Generator with coal puts one coal in its fuel slot
+/// (upstream's fuel-only GUI slot; the screen is gap 3, so the click is the
+/// player path and `/integrateddynamics fuel` the harness one). A full slot
+/// refuses the coal; the coal is consumed outside creative, as a part item is.
+pub(crate) fn on_generator_use_item_on(
+    host: &mut dyn ServerHost,
+    event: &mut UseItemOnEvent<'_>,
+) -> Option<InteractionResult> {
+    let click = event.click;
+    let stack = click.stack?;
+    if stack.item().id(host) != COAL_ITEM {
+        return None;
+    }
+    if click.dimension.key().id() != host.dimension() {
+        return None;
+    }
+    let level = host.level(host.dimension())?;
+    if !is_generator(host, level, click.pos) {
+        return None;
+    }
+    let mut generator = generator_at(host, level, click.pos);
+    if generator.insert_fuel(1) == 0 {
+        tell(
+            host,
+            click.player,
+            "Integrated Dynamics: this Coal Generator's fuel slot is full".to_owned(),
+        );
+        return Some(InteractionResult::Fail);
+    }
+    if !set_generator(host, level, click.pos, generator) {
+        return None;
+    }
+    let resource = ItemResource::of(stack);
+    let place = ItemPlace::PlayerHand {
+        player: click.player,
+        hand: click.hand,
+    };
+    let _ = host.transaction(|host, tx| Ok::<u32, ()>(place.extract(host, tx, &resource, 1)));
+    tell(
+        host,
+        click.player,
+        format!(
+            "Integrated Dynamics: coal in the Coal Generator (fuel {})",
+            generator.fuel()
+        ),
+    );
+    Some(InteractionResult::Success)
+}
+
 /// Clicking a Variable Store with a Variable Card puts an `integer:0` typed
 /// value into an empty store (upstream's card carries its value from the logic
 /// programmer; that machine and its screen are gaps, so the value itself is
@@ -645,6 +827,34 @@ pub(crate) fn on_block_entity_tick(
 /// the strongest reader input on the network, stored on every cable in it.
 pub(crate) fn on_level_tick_post(host: &mut dyn ServerHost, level: LevelRef) {
     let dimension = host.dimension();
+    // Slice 8: burn every generator that ticked, before the cables recompute,
+    // so a facing Machine Reader's channel carries this tick's generation.
+    let generators: Vec<Pos> = with_state(|state| {
+        let this_level: Vec<Pos> = state
+            .generators
+            .iter()
+            .filter(|(queued_dimension, _)| *queued_dimension == dimension)
+            .map(|(_, pos)| *pos)
+            .collect();
+        for pos in &this_level {
+            state.generators.remove(&(dimension, *pos));
+        }
+        this_level
+    });
+    if !generators.is_empty() {
+        let burn_ticks = coal_burn_ticks(&*host);
+        for pos in generators {
+            if !is_generator(&*host, level, pos) {
+                continue;
+            }
+            let mut generator = generator_at(&*host, level, pos);
+            let before = generator;
+            generator.tick(burn_ticks);
+            if generator != before {
+                let _ = set_generator(host, level, pos, generator);
+            }
+        }
+    }
     let queued: Vec<Pos> = with_state(|state| {
         let this_level: Vec<Pos> = state
             .queued
@@ -794,14 +1004,21 @@ pub(crate) fn on_level_tick_post(host: &mut dyn ServerHost, level: LevelRef) {
 pub(crate) fn on_block_changed(level: &dyn LevelHost, event: &mut BlockChangedEvent) {
     let was_cable = level.state_block(event.old) == Some(CABLE);
     let is_cable = level.state_block(event.new) == Some(CABLE);
-    if !was_cable || is_cable {
+    let was_generator = level.state_block(event.old) == Some(GENERATOR);
+    let is_generator = level.state_block(event.new) == Some(GENERATOR);
+    if (!was_cable || is_cable) && (!was_generator || is_generator) {
         return;
     }
     let dimension = event.dimension.key().id();
     let pos = [event.pos.x, event.pos.y, event.pos.z];
     with_state(|state| {
-        state.values.remove(&(dimension, pos));
-        state.queued.remove(&(dimension, pos));
+        if was_cable && !is_cable {
+            state.values.remove(&(dimension, pos));
+            state.queued.remove(&(dimension, pos));
+        }
+        if was_generator && !is_generator {
+            state.generators.remove(&(dimension, pos));
+        }
     });
 }
 
@@ -815,6 +1032,9 @@ pub(crate) fn on_chunk_unload(dimension: &str, chunk: [i32; 2]) {
         state
             .queued
             .retain(|(kept, pos)| !(*kept == dimension && in_chunk(*pos, chunk)));
+        state
+            .generators
+            .retain(|(kept, pos)| !(*kept == dimension && in_chunk(*pos, chunk)));
     });
 }
 
@@ -823,6 +1043,7 @@ pub(crate) fn on_chunk_unload(dimension: &str, chunk: [i32; 2]) {
 pub(crate) fn on_level_unload(dimension: &str) {
     with_state(|state| {
         state.queued.retain(|(kept, _)| *kept != dimension);
+        state.generators.retain(|(kept, _)| *kept != dimension);
         state.values.retain(|(kept, _), _| *kept != dimension);
     });
 }
@@ -996,6 +1217,9 @@ pub(crate) fn on_register_commands(
     event.commands.push(Command::new(
         "integrateddynamics battery <pos:block_pos> <amount:word>",
     ));
+    event.commands.push(Command::new(
+        "integrateddynamics fuel <pos:block_pos> <count:word>",
+    ));
 }
 
 /// Run `/integrateddynamics info <x> <y> <z>` (the harness readout: parts,
@@ -1055,6 +1279,11 @@ pub(crate) fn on_run_mod_command(
                     host,
                     &format!("Energy Battery at {x},{y},{z}: energy {energy}"),
                 );
+                return Flow::Cancel;
+            }
+            if is_generator(host, level, pos) {
+                let generator = generator_at(host, level, pos);
+                reply(host, &generator_line(pos, generator));
                 return Flow::Cancel;
             }
             let Some(parts) = parts_effective_at(host, level, pos) else {
@@ -1509,6 +1738,51 @@ pub(crate) fn on_run_mod_command(
                 &format!("Energy Battery at {x},{y},{z}: energy {energy}"),
             );
         }
+        "fuel" => {
+            // The harness fuel path for the Coal Generator (upstream fills its
+            // slot from its GUI or a hopper; neither exists in this slice): it
+            // puts coal in the slot clamped to the upstream stack cap, so the
+            // stored count reads back parsed. Operator-only like `battery`.
+            if event.source.permission().level() < 2 {
+                reply(
+                    host,
+                    "Integrated Dynamics: /integrateddynamics fuel needs operator permission.",
+                );
+                return Flow::Cancel;
+            }
+            if dimension != host.dimension() {
+                reply(
+                    host,
+                    "Integrated Dynamics: run this command in the Coal Generator's dimension.",
+                );
+                return Flow::Cancel;
+            }
+            if !is_generator(host, level, pos) {
+                reply(host, "Integrated Dynamics: no Coal Generator there.");
+                return Flow::Cancel;
+            }
+            let Some(raw) = word(invocation, "count") else {
+                reply(host, "Integrated Dynamics: invalid coal generator fuel");
+                return Flow::Cancel;
+            };
+            let Some(count) = raw.parse::<i32>().ok() else {
+                reply(
+                    host,
+                    &format!("Integrated Dynamics: invalid coal generator fuel: {raw}"),
+                );
+                return Flow::Cancel;
+            };
+            let mut generator = generator_at(host, level, pos);
+            generator.insert_fuel(count);
+            if set_generator(host, level, pos, generator) {
+                reply(host, &generator_line(pos, generator));
+            } else {
+                reply(
+                    host,
+                    "Integrated Dynamics: the generator could not be fuelled.",
+                );
+            }
+        }
         "probe" => {
             let signal = level.best_neighbor_signal(host, pos).unwrap_or(0);
             let [x, y, z] = pos;
@@ -1519,7 +1793,7 @@ pub(crate) fn on_run_mod_command(
         }
         _ => reply(
             host,
-            "Usage: /integrateddynamics info <x> <y> <z> | part <x> <y> <z> <face> <part> | aspect <x> <y> <z> <face> <aspect> | variable <x> <y> <z> <type> <value> | battery <x> <y> <z> <amount> | probe <x> <y> <z>",
+            "Usage: /integrateddynamics info <x> <y> <z> | part <x> <y> <z> <face> <part> | aspect <x> <y> <z> <face> <aspect> | variable <x> <y> <z> <type> <value> | battery <x> <y> <z> <amount> | fuel <x> <y> <z> <count> | probe <x> <y> <z>",
         ),
     }
     Flow::Cancel

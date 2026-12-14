@@ -52,6 +52,10 @@ pub(crate) const MACHINE_READER: &str = "integrateddynamics:part_machine_reader"
 /// Reader faces.
 pub(crate) const BATTERY: &str = "integrateddynamics:energy_battery";
 
+/// The Coal Generator block (and its item): burns coal into its declared
+/// buffer, another store a facing Machine Reader reads.
+pub(crate) const GENERATOR: &str = "integrateddynamics:coal_generator";
+
 /// The Variable Store block (and its item): holds one typed value.
 pub(crate) const STORE: &str = "integrateddynamics:variablestore";
 
@@ -163,6 +167,48 @@ impl BlockEntityPart for BatteryEntity {
     }
 }
 
+/// The Coal Generator's block Part: clicking it with coal puts the coal in
+/// its fuel slot (upstream's fuel-only GUI slot is gap 3).
+struct Generator;
+
+#[mod_api::horizon_part]
+impl BlockPart for Generator {
+    fn use_item_on(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut UseItemOnEvent<'_>,
+    ) -> Option<mod_api::InteractionResult> {
+        support::on_generator_use_item_on(host, event)
+    }
+}
+
+/// The Coal Generator's block-entity Part (its saved buffer, fuel slot and
+/// burn progress). It ticks: each tick queues the generator, and the level
+/// tick's end runs the burn where the block entity is back in the world.
+struct GeneratorEntity;
+
+#[mod_api::horizon_part]
+impl BlockPart for GeneratorEntity {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for GeneratorEntity {
+    fn block_entity(
+        &self,
+        level: mod_api::LevelSide,
+        event: &mut BlockEntityEvent<'_>,
+    ) -> Option<mod_api::Compound> {
+        support::on_generator_block_entity(level, event)
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        support::on_generator_block_entity_tick(host, event);
+    }
+}
+
 /// The mod itself holds nothing: the cable's cross-call state is in `support`,
 /// because a Part is a separate object the `Hooks` instance cannot reach.
 #[derive(Default)]
@@ -202,6 +248,20 @@ impl Hooks for Mod {
         // The declared energy buffer the Machine Reader reads through the pin's
         // ENERGY capability (`support::battery_buffer`).
         support::declare_battery_energy(r, &battery);
+        let generator = r.block_key(GENERATOR);
+        r.attach_block_part(generator, "coalgenerator", Arc::new(Generator));
+        let generator_kind =
+            r.declare_block_entity_type("coalgenerator", vec![GENERATOR.to_owned()]);
+        if let Err(error) = r.attach_block_entity_part(
+            &generator_kind,
+            "coalgenerator_entity",
+            Arc::new(GeneratorEntity),
+        ) {
+            support::warn_refused(error);
+        }
+        // The declared buffer the Machine Reader reads the generated FE
+        // through (`support::declare_generator_energy`).
+        support::declare_generator_energy(r, &generator);
     }
 
     /// After a level's tick: recompute every cable network that ticked in this

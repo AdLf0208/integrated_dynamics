@@ -443,6 +443,113 @@ pub fn battery_energy_per_tick(capacity: i32) -> i32 {
     (capacity / 2_000).max(2_000)
 }
 
+/// The Coal Generator's generation rate in FE per tick: upstream's
+/// `BlockEntityCoalGenerator.ENERGY_PER_TICK` and its config default
+/// `energyPerTick` (`BlockEntityCoalGeneratorConfig`).
+pub const GENERATOR_FE_PER_TICK: i32 = 20;
+
+/// Vanilla coal's smelting fuel duration in ticks (`getBurnTime(SMELTING)`,
+/// upstream's fuel read): the glue resolves the live value from the pin's
+/// `item_burn_time` and falls back to this.
+pub const COAL_BURN_TICKS: i32 = 1600;
+
+/// The Coal Generator buffer's capacity in FE: exactly one coal's generation
+/// (20 FE/tick x 1600 ticks). Upstream stores no energy (it pushes each tick's
+/// 20 FE to its network or neighbours and its storage reads 0); this slice's
+/// declared buffer is the brief's minimum shape, so the capacity is derived
+/// from upstream's own constants rather than invented.
+pub const GENERATOR_CAPACITY: i32 = GENERATOR_FE_PER_TICK * COAL_BURN_TICKS;
+
+/// The Coal Generator fuel slot's stack cap: upstream's one-slot inventory
+/// (`INVENTORY_SIZE = 1`) at the vanilla stack size of 64.
+pub const GENERATOR_FUEL_MAX: i32 = 64;
+
+/// One Coal Generator's saved state: the FE in its declared buffer, the coal
+/// waiting in its fuel slot, and the burn progress of the coal currently
+/// burning. Upstream persists only the last two (`currentlyBurning` /
+/// `currentlyBurningMax`); the buffer amount is this slice's deviation (see
+/// the capacity note above), stored under the pin buffer's `energy` key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CoalGenerator {
+    energy: i32,
+    fuel: i32,
+    burning: i32,
+    burning_max: i32,
+}
+
+impl CoalGenerator {
+    /// A generator restored from its saved values, each clamped to its
+    /// declared range (energy to the capacity, fuel to the slot, burn
+    /// progress to the current coal's duration).
+    pub fn load(energy: i32, fuel: i32, burning: i32, burning_max: i32) -> CoalGenerator {
+        let burning_max = burning_max.max(0);
+        CoalGenerator {
+            energy: energy.clamp(0, GENERATOR_CAPACITY),
+            fuel: fuel.clamp(0, GENERATOR_FUEL_MAX),
+            burning: burning.clamp(0, burning_max),
+            burning_max,
+        }
+    }
+
+    /// The FE stored in the buffer.
+    pub fn energy(self) -> i32 {
+        self.energy
+    }
+
+    /// The coal waiting in the fuel slot (the burning coal already left it).
+    pub fn fuel(self) -> i32 {
+        self.fuel
+    }
+
+    /// Ticks of the current coal already burned.
+    pub fn burning(self) -> i32 {
+        self.burning
+    }
+
+    /// The current coal's burn duration in ticks (0 when none is burning).
+    pub fn burning_max(self) -> i32 {
+        self.burning_max
+    }
+
+    /// Whether a coal is currently burning.
+    pub fn is_burning(self) -> bool {
+        self.burning < self.burning_max
+    }
+
+    /// Puts `count` coal into the fuel slot, clamped to the slot's room, and
+    /// answers how many actually went in.
+    pub fn insert_fuel(&mut self, count: i32) -> i32 {
+        let added = count.clamp(0, GENERATOR_FUEL_MAX - self.fuel);
+        self.fuel += added;
+        added
+    }
+
+    /// One game tick of upstream's `Ticker`: while the buffer can take this
+    /// tick's generation, a burning coal generates `GENERATOR_FE_PER_TICK` FE
+    /// and advances one tick (a finished coal resets to idle); otherwise the
+    /// next coal loads from the slot and generates nothing this tick. A full
+    /// buffer pauses both, as upstream's `canAddEnergy` gate does.
+    /// `coal_burn_ticks` is the loaded coal's smelting duration, resolved by
+    /// the glue from the pin's fuel values.
+    pub fn tick(&mut self, coal_burn_ticks: i32) {
+        if self.energy + GENERATOR_FE_PER_TICK > GENERATOR_CAPACITY {
+            return;
+        }
+        if self.is_burning() {
+            self.burning += 1;
+            self.energy += GENERATOR_FE_PER_TICK;
+            if self.burning >= self.burning_max {
+                self.burning = 0;
+                self.burning_max = 0;
+            }
+        } else if self.fuel > 0 && coal_burn_ticks > 0 {
+            self.fuel -= 1;
+            self.burning = 0;
+            self.burning_max = coal_burn_ticks;
+        }
+    }
+}
+
 /// One typed value held by a Variable Store: the minimum of upstream's typed
 /// value layer (its integer, boolean and long value types) that this slice
 /// carries. The value itself is stored exact (an integer of 42 stays 42, a long
@@ -1144,5 +1251,112 @@ mod tests {
         assert_eq!(battery_energy_per_tick(BATTERY_CAPACITY), 2_000);
         assert_eq!(battery_energy_per_tick(8_000_000), 4_000);
         assert_eq!(battery_energy_per_tick(0), 2_000);
+    }
+
+    #[test]
+    fn a_coal_generator_burns_a_coal_at_upstreams_rate() {
+        // Upstream (BlockEntityCoalGenerator.Ticker): the first tick after fuel is
+        // present only LOADS it (no FE that tick); each following tick burns one tick
+        // and generates energyPerTick (20 FE) FE. A 3-tick fuel stands in for coal's
+        // real 1600 here so the load/burn/complete cycle is pinned in three steps.
+        assert_eq!(GENERATOR_FE_PER_TICK, 20);
+        assert_eq!(COAL_BURN_TICKS, 1600);
+        assert_eq!(GENERATOR_CAPACITY, 32_000);
+        let mut generator = CoalGenerator::default();
+        assert_eq!(generator.insert_fuel(1), 1);
+        generator.tick(3);
+        assert_eq!(generator.energy(), 0, "the load tick generates nothing");
+        assert_eq!(generator.fuel(), 0, "the coal left the slot when it loaded");
+        assert_eq!(generator.burning(), 0);
+        assert_eq!(generator.burning_max(), 3);
+        generator.tick(3);
+        assert_eq!(generator.energy(), 20);
+        assert_eq!(generator.burning(), 1);
+        generator.tick(3);
+        generator.tick(3);
+        assert_eq!(generator.energy(), 60, "three burning ticks at 20 FE each");
+        assert_eq!(generator.burning(), 0, "the burn is complete");
+        assert_eq!(generator.burning_max(), 0);
+        generator.tick(3);
+        assert_eq!(
+            generator.energy(),
+            60,
+            "an unfuelled generator generates nothing"
+        );
+    }
+
+    #[test]
+    fn one_coal_generates_exactly_the_buffer_capacity() {
+        // Vanilla coal smelts for 1600 ticks; at 20 FE/tick one coal is exactly
+        // 32,000 FE, which is also the declared buffer capacity (the gate's
+        // derived size, not an invented larger store).
+        let mut generator = CoalGenerator::default();
+        assert_eq!(generator.insert_fuel(1), 1);
+        generator.tick(COAL_BURN_TICKS);
+        for _ in 0..COAL_BURN_TICKS {
+            generator.tick(COAL_BURN_TICKS);
+        }
+        assert_eq!(generator.energy(), GENERATOR_CAPACITY);
+        assert_eq!(generator.burning(), 0);
+        assert_eq!(generator.burning_max(), 0);
+    }
+
+    #[test]
+    fn a_coal_generator_pauses_when_its_buffer_cannot_take_this_tick() {
+        // Upstream's canAddEnergy(20) gate wraps load AND burn: with less than one
+        // tick's generation of room left, neither happens (no fuel is consumed,
+        // no burn progress is made). The last 20 FE of room still burn.
+        let mut full = CoalGenerator::load(GENERATOR_CAPACITY, 1, 0, 0);
+        full.tick(COAL_BURN_TICKS);
+        assert_eq!(full.energy(), GENERATOR_CAPACITY);
+        assert_eq!(full.fuel(), 1, "a full buffer does not load the next coal");
+
+        let mut almost_full = CoalGenerator::load(GENERATOR_CAPACITY - 10, 0, 5, 1600);
+        almost_full.tick(COAL_BURN_TICKS);
+        assert_eq!(almost_full.energy(), GENERATOR_CAPACITY - 10);
+        assert_eq!(
+            almost_full.burning(),
+            5,
+            "burn progress freezes at the gate"
+        );
+
+        let mut last_tick = CoalGenerator::load(GENERATOR_CAPACITY - 20, 0, 1599, 1600);
+        last_tick.tick(COAL_BURN_TICKS);
+        assert_eq!(last_tick.energy(), GENERATOR_CAPACITY);
+        assert_eq!(last_tick.burning(), 0);
+    }
+
+    #[test]
+    fn a_coal_generator_clamps_its_fuel_slot_and_its_saved_state() {
+        // Upstream's fuel slot is one stack of 64 (INVENTORY_SIZE 1, max stack 64):
+        // inserting more coal than fits stores only what fits.
+        let mut generator = CoalGenerator::default();
+        assert_eq!(GENERATOR_FUEL_MAX, 64);
+        assert_eq!(generator.insert_fuel(100), 64);
+        assert_eq!(generator.fuel(), 64);
+        assert_eq!(
+            generator.insert_fuel(1),
+            0,
+            "a full slot takes no more coal"
+        );
+        assert_eq!(
+            generator.insert_fuel(-5),
+            0,
+            "a negative insert adds nothing"
+        );
+        assert_eq!(generator.fuel(), 64);
+
+        // Saved state outside the declared ranges clamps on load, as the battery's
+        // saved energy clamps at 0 in the pin backend.
+        let clamped = CoalGenerator::load(999_999, 100, 50, 10);
+        assert_eq!(clamped.energy(), GENERATOR_CAPACITY);
+        assert_eq!(clamped.fuel(), GENERATOR_FUEL_MAX);
+        assert_eq!(clamped.burning(), 10);
+        assert_eq!(clamped.burning_max(), 10);
+        let empty = CoalGenerator::load(-1, -1, -1, -1);
+        assert_eq!(empty.energy(), 0);
+        assert_eq!(empty.fuel(), 0);
+        assert_eq!(empty.burning(), 0);
+        assert_eq!(empty.burning_max(), 0);
     }
 }
