@@ -30,8 +30,8 @@ use crate::runtime::{
     GENERATOR_CAPACITY, GENERATOR_FE_PER_TICK, InventoryAspect, MachineAspect, Part, PartSlots,
     Pos, TypedValue, WorldAspect, WorldView, battery_energy_per_tick, channel_value,
     collect_network, face_of_normal, fluid_reading, fluid_redstone_level, inventory_reading,
-    inventory_redstone_level, is_signal_source, machine_reading, machine_redstone_level,
-    neighbours, signal_for_face, status_for, world_reading,
+    inventory_redstone_level, is_signal_source, machine_fill_ratio, machine_reading,
+    machine_redstone_level, neighbours, signal_for_face, status_for, world_reading,
 };
 use crate::{BATTERY, CABLE, CARD, GENERATOR, STORE};
 
@@ -1926,12 +1926,15 @@ fn energies_line(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, parts: Pa
             let side = Direction::ALL[face].opposite();
             let aspect = machine_aspect(&*host, level, pos, face);
             let (stored, capacity) = energy_at(&mut *host, level, target, side);
-            format!(
-                "{}={}:{}",
-                FACE_NAMES[face],
-                aspect.name(),
-                machine_reading(aspect, stored, capacity)
-            )
+            // `fillratio` is upstream's double: its exact quotient is the
+            // readout (Rust f64 Display, like upstream's Double.toString
+            // shortest round-trip), while `machine_reading` carries only the
+            // channel clamp the network sees.
+            let value = match aspect {
+                MachineAspect::FillRatio => format!("{}", machine_fill_ratio(stored, capacity)),
+                _ => format!("{}", machine_reading(aspect, stored, capacity)),
+            };
+            format!("{}={}:{}", FACE_NAMES[face], aspect.name(), value)
         })
         .collect::<Vec<_>>()
         .join(",")

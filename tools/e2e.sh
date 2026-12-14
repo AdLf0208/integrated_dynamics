@@ -72,9 +72,13 @@
 #     the energy booleans read exact 15/0 (`energies east=isempty:15` channel
 #     and probe 15 on the empty battery with `isfull`/`isnonempty` 0; on the
 #     full 1,000,000 battery `isfull`/`isnonempty` 15 with `isempty` 0);
-#     right-clicking a cable face with the Machine Reader item places it;
-#     the `amount` aspect is selected and uncarried machine aspects
-#     (`fillratio`, `caninsert`) are refused.
+#     the `fillratio` double reads exact in the info readout
+#     (`energies east=fillratio:0.5` at 500000 FE with the channel at its
+#     analog clamp 8, `fillratio:0` empty, `fillratio:1` full) while
+#     `amount`/`capacity` stay exact either side of it; right-clicking a
+#     cable face with the Machine Reader item places it; the `amount`
+#     aspect is selected and an uncarried machine aspect (`caninsert`) is
+#     refused.
 #  X  a Machine Reader facing a Coal Generator reads its exact generated FE
 #     (`energies east=amount:N`, unclamped) into the cable channel (clamped
 #     0..15): an unfuelled generator reads 0 (the differential); one coal,
@@ -86,7 +90,8 @@
 #     the `capacity` aspect then reads the declared 32000 exact
 #     (`capacity:32000`) and `amount` reads exact again after reselecting
 #     it; at the full 32000 the booleans read `isfull`/`isnonempty` 15 with
-#     `isempty` 0 (channel/probe exact); the `amount` aspect is selected,
+#     `isempty` 0 (channel/probe exact) and `fillratio` reads exact 1; the
+#     `amount` aspect is selected,
 #     and fuelling a cable or with a non-numeric count is refused with the
 #     stored FE unchanged.
 #  X2 right-clicking the Coal Generator with coal puts it in the fuel slot
@@ -148,6 +153,7 @@ EXPECT_CAP_BATT=${EXPECT_CAP_BATT:-1000000}
 EXPECT_CAP_GEN=${EXPECT_CAP_GEN:-32000}
 EXPECT_EMPTY_IS=${EXPECT_EMPTY_IS:-15}
 EXPECT_FULL_IS=${EXPECT_FULL_IS:-15}
+EXPECT_RATIO_BATT=${EXPECT_RATIO_BATT:-0.5}
 case "$SELFTEST" in
     1) EXPECT_WORLD_LIGHT=14 ;;   # the World Reader reads 15; H must fail
     A|a) EXPECT_A=14 ;;           # the Redstone Reader reads 15; A must fail
@@ -161,6 +167,7 @@ case "$SELFTEST" in
     J|j) EXPECT_CAP_GEN=32001 ;;  # the generator capacity is 32000; X's capacity check must fail
     B|b) EXPECT_EMPTY_IS=14 ;;   # the empty battery's isempty channel is 15; W's boolean check must fail
     D|d) EXPECT_FULL_IS=14 ;;    # the full battery's isfull channel is 15; W's boolean check must fail
+    R|r) EXPECT_RATIO_BATT=0.6 ;; # the battery at 500000 FE reads fillratio 0.5; W's ratio check must fail
 esac
 
 [ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL (run launcher-game.sh env <mod>)" >&2; exit 1; }
@@ -424,6 +431,18 @@ ene_aspect() { # ene_aspect NAME: parse `east=NAME:N` from the newest energies l
 
 expect_ene_value() { # expect_ene_value EXPECTED LABEL NAME
     [ "$ENE_VALUE" = "$1" ] || fail "$2: the exact $3 energy reading is $ENE_VALUE, expected $1"
+}
+
+ene_ratio() { # parse the exact fillratio (`east=fillratio:0.5`) from the newest energies line
+    local line
+    line=$(newest 'energies ')
+    ENE_RATIO=$(sed -n 's/.*east=fillratio:\([0-9][0-9.]*\).*/\1/p' <<<"${line:-}")
+    echo "  ${line:-no energies reply}" >&2
+    [ -n "$ENE_RATIO" ] || fail "the energies fillratio readout did not parse: ${line:-no reply}"
+}
+
+expect_ene_ratio() { # expect_ene_ratio EXPECTED LABEL
+    [ "$ENE_RATIO" = "$1" ] || fail "$2: the exact fillratio is $ENE_RATIO, expected $1"
 }
 
 batt_exact() { # parse the battery's stored FE (`Energy Battery ...: energy N`)
@@ -951,6 +970,14 @@ run() {
     probe $((XE - 3)) $YE $ZE
     [ "$PROBE_VALUE" = "0" ] || fail "W: the probe at the lamp reads $PROBE_VALUE, expected 0"
     lamp_dark $((XE - 3)) $YE $ZE "W (empty isnonempty)"
+    machine_aspect_select $((XE - 1)) $YE $ZE east fillratio "W (empty fillratio)"
+    info $((XE - 1)) $YE $ZE
+    expect_value 0 inactive "W (empty fillratio channel)"
+    ene_ratio
+    expect_ene_ratio 0 "W (empty fillratio exact)"
+    probe $((XE - 3)) $YE $ZE
+    [ "$PROBE_VALUE" = "0" ] || fail "W: the probe at the lamp reads $PROBE_VALUE, expected 0"
+    lamp_dark $((XE - 3)) $YE $ZE "W (empty fillratio)"
     machine_aspect_select $((XE - 1)) $YE $ZE east amount "W (empty amount reselected)"
     say "integrateddynamics info $XE $YE $ZE"
     ctl wait 12 >/dev/null
@@ -965,6 +992,18 @@ run() {
     probe $((XE - 3)) $YE $ZE
     [ "$PROBE_VALUE" = "15" ] || fail "W: the probe at the lamp reads $PROBE_VALUE, expected 15"
     lamp_lit $((XE - 3)) $YE $ZE "W (charged)"
+    machine_aspect_select $((XE - 1)) $YE $ZE east fillratio "W (half fillratio)"
+    info $((XE - 1)) $YE $ZE
+    expect_value 8 active "W (half fillratio channel)"
+    ene_ratio
+    expect_ene_ratio "$EXPECT_RATIO_BATT" "W (half fillratio exact)"
+    probe $((XE - 3)) $YE $ZE
+    [ "$PROBE_VALUE" = "8" ] || fail "W: the probe at the lamp reads $PROBE_VALUE, expected 8"
+    lamp_lit $((XE - 3)) $YE $ZE "W (half fillratio)"
+    machine_aspect_select $((XE - 1)) $YE $ZE east amount "W (amount reselected after fillratio)"
+    info $((XE - 1)) $YE $ZE
+    ene_exact
+    expect_ene "$EXPECT_ENERGY" "W (amount exact after fillratio)"
     batt_charge 2000000 1000000 "W (over-capacity clamp)"
     ctl wait 10 >/dev/null
     info $((XE - 1)) $YE $ZE
@@ -1024,19 +1063,20 @@ run() {
     probe $((XE - 3)) $YE $ZE
     [ "$PROBE_VALUE" = "15" ] || fail "W: the probe at the lamp reads $PROBE_VALUE, expected 15"
     lamp_lit $((XE - 3)) $YE $ZE "W (full isnonempty)"
+    machine_aspect_select $((XE - 1)) $YE $ZE east fillratio "W (full fillratio)"
+    info $((XE - 1)) $YE $ZE
+    expect_value 15 active "W (full fillratio channel)"
+    ene_ratio
+    expect_ene_ratio 1 "W (full fillratio exact)"
+    probe $((XE - 3)) $YE $ZE
+    [ "$PROBE_VALUE" = "15" ] || fail "W: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XE - 3)) $YE $ZE "W (full fillratio)"
     machine_aspect_select $((XE - 1)) $YE $ZE east amount "W (amount reselected after booleans)"
     info $((XE - 1)) $YE $ZE
     expect_value 15 active "W (amount after booleans channel)"
     ene_exact
     expect_ene 1000000 "W (amount exact after booleans)"
-    say "integrateddynamics aspect $((XE - 1)) $YE $ZE east fillratio"
-    ctl wait 12 >/dev/null
     local ene_refusal
-    ene_refusal=$(newest 'unknown aspect')
-    case "$ene_refusal" in
-        *unknown\ aspect*) echo "  $ene_refusal" >&2 ;;
-        *) fail "W: an uncarried machine aspect was not refused: ${ene_refusal:-no reply}" ;;
-    esac
     say "integrateddynamics aspect $((XE - 1)) $YE $ZE east caninsert"
     ctl wait 12 >/dev/null
     ene_refusal=$(newest 'unknown aspect')
@@ -1188,6 +1228,14 @@ run() {
     probe $((XG - 3)) $YG $ZG
     [ "$PROBE_VALUE" = "15" ] || fail "X: the probe at the lamp reads $PROBE_VALUE, expected 15"
     lamp_lit $((XG - 3)) $YG $ZG "X (generator isnonempty)"
+    machine_aspect_select $((XG - 1)) $YG $ZG east fillratio "X (generator fillratio)"
+    info $((XG - 1)) $YG $ZG
+    expect_value 15 active "X (generator fillratio channel)"
+    ene_ratio
+    expect_ene_ratio 1 "X (generator fillratio exact)"
+    probe $((XG - 3)) $YG $ZG
+    [ "$PROBE_VALUE" = "15" ] || fail "X: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XG - 3)) $YG $ZG "X (generator fillratio)"
     machine_aspect_select $((XG - 1)) $YG $ZG east amount "X (amount reselected after booleans)"
     info $((XG - 1)) $YG $ZG
     expect_value 15 active "X (amount after booleans channel)"

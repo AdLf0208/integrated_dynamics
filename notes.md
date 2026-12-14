@@ -1,4 +1,4 @@
-# Integrated Dynamics → Horizon (slices 1–10)
+# Integrated Dynamics → Horizon (slices 1–11)
 
 Port of **Integrated Dynamics 1.38.2** (`CyclopsMC/IntegratedDynamics`, **MIT**
 per the jar's `META-INF/neoforge.mods.toml`), Minecraft 1.21.1 NeoForge, from
@@ -10,7 +10,8 @@ Provenance, the jar inventory and the upstream behaviour:
 [`FINDINGS.md`](FINDINGS.md). The jar is kept at
 `ports/_shared/carry-work/integrateddynamics/`.
 
-**Package version 0.2.10** — slice 10 (the Machine Reader energy booleans
+**Package version 0.2.11** — slice 11 (the Machine Reader `fillratio` aspect;
+slice 10's 0.2.10 was the energy booleans
 `isfull`/`isempty`/`isnonempty`) at
 `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.109 (slice 9's 0.2.9
@@ -966,29 +967,108 @@ assertion is unchanged, and the fresh default leg above supersedes that log.
 Package bytes are unchanged by the harness fix (0.2.10,
 sha256 `ae7f4486a172aadceb2f5ad67c4e8888057eacf6e0fc968f012626d735fbbd5c`).
 
+## Slice 11: the Machine Reader `fillratio` aspect
+
+**Chosen from** gap 2's remainder after `amount` (slice 7), `capacity`
+(slice 9) and the booleans (slice 10), gate-first (logged in
+`ports/_shared/evidence/integrateddynamics-fillratio/gate.log`, verdict
+EXPRESSIBLE). Upstream at tag `1.21.1-1.38.2` (commit
+`807508c12286c26dd7d97b059bdb450f18af6ca8`), re-read this slice from the clone:
+`Aspects.java:648-657` `DOUBLE_ENERGYFILLRATIO` is property `fillratio` —
+null storage reads 0.0, capacity 0 reads 0.0, otherwise stored / capacity as
+a double, over the same per-side `EnergyStorage` (`:597`) the earlier aspects
+read. The pin answers the same pair through slice 9's `energy_at` route, so
+the ratio is a pure function of answers already read: no new state (the
+aspect name is already saved per face), no new pin surface.
+
+### What the slice does
+
+- **`fillratio` aspect** per Machine Reader face, selected by
+  `/integrateddynamics aspect <pos> <face> fillratio` like the others. The
+  `info` readout prints the exact quotient (`energies east=fillratio:0.5` at
+  500,000 of 1,000,000 FE, `fillratio:1` full, `fillratio:0` empty, generator
+  `fillratio:1` at 32,000) in Rust f64 Display — the same shortest round-trip
+  spelling as upstream's `Double.toString`, except integral values print
+  without a decimal point (recorded deviation below). The one-integer channel
+  carries the documented analog clamp round(ratio × 15): 0 empty, 8 at half
+  (probe 8), 15 full.
+- **Runtime**: `MachineAspect::FillRatio` beside the slice 7/9/10 aspects;
+  `machine_fill_ratio(stored, capacity)` is upstream's formula including both
+  0.0 edges (capacity 0, absent storage via the (0,0) answer), so there is no
+  divergence on any input. `machine_reading` returns the channel clamp for
+  this aspect; the exact quotient is printed by `energies_line`.
+- **Still refused by name**: `caninsert`, `canextract`, `isenergy`,
+  `isreceiver`, `isprovider` (the pin handler has no such query). String/list
+  and the double's typed-value network use stay
+  `blocked(typed-value: value-types)`.
+
+### Deliberate deviations
+
+| Upstream | Here | Why |
+|---|---|---|
+| A double aspect's value is a typed value; the redstone writer accepts only boolean/integer/pulse aspects, so a double cannot drive redstone | the exact quotient is the `info` readout; the channel carries round(ratio × 15) | this port has one integer channel per network; the analog clamp is the closest integer rendering, stated in the gate log |
+| `Double.toString` spells integral doubles `1.0`/`0.0` | Rust f64 Display spells them `1`/`0` (halves and fractions spell identically) | the readout is this port's harness line, like its integer lines; the typed value (the f64 quotient) is identical |
+
+### Coverage (slice 11)
+
+| family in the jar | state | where |
+|---|---|---|
+| aspect `fillratio` on the Energy Battery at 500,000 FE, exact | **tested** | e2e W (`energies east=fillratio:0.5`, channel/probe 8, lamp lit; `amount:500000` exact either side of it) |
+| aspect `fillratio` empty (`0`) and full (`1`) on the battery, exact | **tested** | e2e W (`fillratio:0` channel 0 dark; `fillratio:1` channel/probe 15 lit) |
+| aspect `fillratio` on the Coal Generator at full 32,000, exact | **tested** | e2e X (`energies east=fillratio:1`, channel/probe 15) |
+| `/integrateddynamics aspect` fillratio selection | **tested** | e2e W/X (`aspect fillratio` accepted and reported; the refusal example is now `caninsert`) |
+| aspects `caninsert`/`canextract`/`isenergy`/`isreceiver`/`isprovider` | **refused by name (unchanged)** | e2e W refuses `caninsert` by name; the handler exposes no such query at this pin |
+| cable network, readers, battery, generator, capacity, booleans (slices 1–10) | **tested same run** | e2e A–G, Q/R/S, T, U/U2, V/V2, W/W2, X/X2, H–P on the 0.2.11 bytes |
+| string/list and every other typed value (including fillratio as a typed network value) | **blocked(typed-value: value-types)** | unchanged; refused by name in e2e S |
+
+### Red → green (slice 11, TDD)
+
+1. **Red**: the new fillratio tests failed forwarded with
+   `error[E0599]: no variant … FillRatio` and `error[E0425]: cannot find
+   function machine_fill_ratio`, exit 101 (`sdk-test-red-forwarded.log`).
+   **Green**: `MachineAspect::FillRatio` + `machine_fill_ratio` +
+   `machine_reading` clamp arm + the `energies_line` exact-quotient spelling
+   — **50 tests pass forwarded** (`sdk-test-final-forwarded.log`).
+
+### In-game legs (slice 11)
+
+Launcher 0.2.109 refuses the `7ec3f5b` SDK index (exit 10, slice 9 record;
+forwarded launcher build exit 7, `launcher-build-forwarded.log`). The modded
+game was built with the pin-built launcher
+(`HORIZON_LAUNCHER_OVERRIDE=ports/_shared/bin/launcher-pinbuilt-7ec3f5b/horizon-launcher`,
+`launcher-build-pinbuilt-local.log`, exit 0). Legs in
+`ports/_shared/evidence/integrateddynamics-fillratio/` as `e2e-*.log`
+(copies as `e2e-fillratio-*.log` in `evidence/integrateddynamics/`):
+
+| Leg | Log | Result |
+|---|---|---|
+| package leg | `e2e-default.log` | **PASS** + `EXIT:0`: A–G, Q/R/S, T, U/U2, V/V2, W (battery `fillratio:0.5` exact at 500,000 with channel/probe 8, capacity/amount/booleans exact, `caninsert` refused), X (generator `fillratio:1` at 32,000), X2, H–P — same run |
+| selftest: `SELFTEST=R` (half-battery ratio demands 0.6) | `e2e-selftest-r.log` | **FAIL** `W (half fillratio exact): the exact fillratio is 0.5, expected 0.6` + `EXIT:1` |
+| selftests: `SELFTEST=B` / `SELFTEST=D` (slice 10 boolean inversions) | `e2e-selftest-b.log`, `e2e-selftest-d.log` | **FAIL** `the cable's value is 15, expected 14` + `EXIT:1` (both, on the new bytes) |
+| control: same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
+| forwarded e2e attempt | `e2e-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
+
 ## Next slice
 
-From gap 2's remaining Machine Reader energy family (after `amount` slice 7,
-`capacity` slice 9 and the booleans slice 10): **`fillratio`** (upstream
-`DOUBLE_ENERGYFILLED`, `Aspects.java` machine family beside `amount`/
-`capacity`) — it is a pure function of the same per-side `amount()`/
-`capacity()` answers (`stored / capacity`, 0 when capacity is 0), so it needs
-no new pin surface and no new state. Gate first: re-cite the upstream
-definition and edge semantics (capacity 0, absent storage), and design the
-exact readout form (the one-integer channel cannot carry a double, so the
-`info` readout must print the ratio exactly — e.g. `energies
-east=fillratio:0.5` at 500,000 of 1,000,000 — while the channel carries a
-documented clamp), keeping the typed-value network use
-`blocked(typed-value: value-types)`. In-game assertion: on the battery at
-500,000 FE the readout parses `fillratio:0.5` exact (and `fillratio:1` at
-1,000,000, `fillratio:0` empty, generator `fillratio:1` at 32,000); a
-`SELFTEST` inversion of either parsed ratio fails with EXIT:1 naming the
-observed value, and every earlier leg (A–G, Q/R/S, T, U/U2, V/V2, W/W2, X/X2,
-H–P, plus the slice 10 booleans) green in the same run. `caninsert`/
-`canextract`/`isenergy`/`isreceiver`/`isprovider` stay refused by name until
-the pin handler exposes a per-side can-receive/can-extract/simulate query.
-(The remaining machines of gap 6 — squeezer, drying basin — wait on the
-menril chain, gap 5.)
+The Machine Reader's energy family is now complete at this pin (`amount`,
+`capacity`, the three booleans and `fillratio`); the remaining machine
+aspects are the typed families (temperature, recipe, operator/object) and
+the five refused booleans, all waiting on pin surface that does not exist at
+`7ec3f5b`. Next family by the gap list: the **Fluid Reader's remaining
+aspects** (gap 2, slice 6 deferred them) — upstream's fluid booleans and
+double ratios are pure functions of the same per-side tank answers the
+`amount` read uses, if the pin's fluid handler exposes the second number
+they need. Gate first: re-cite the upstream fluid aspect definitions
+(`Aspects.java` fluid family) and re-verify at the pin whether the fluid
+handler answers a capacity beside its amount — if it does not, stop with
+`blocked(<symbol>)` naming the missing read and keep 0.2.11 green. In-game
+assertion if expressible: on a water cauldron at level 1 (333 mB of 1000),
+the fluid booleans/ratio read exact in the info readout (empty differential
+at level 0 first), a SELFTEST inversion fails EXIT:1 naming the observed
+value, and every earlier leg (A–P incl. W/X booleans and fillratio) green in
+the same run. String/list stay `blocked(typed-value: value-types)`. (The
+remaining machines of gap 6 — squeezer, drying basin — wait on the menril
+chain, gap 5.)
 
 ## Pin migration to `0a875da` (2026-11-21)
 
@@ -1612,6 +1692,21 @@ forwarded-pull hazard protocol held — backups before every forwarded pull,
 | forwarded e2e attempt | `finish-e2e-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
 | predecessor default leg (superseded) | `e2e-default.log` | **FAIL** `W: the aspect command did not report amount: no reply` + `EXIT:1` — harness no-op reselect bug (see slice 10); the empty-battery booleans in it already passed exact |
 
+Fresh legs on the 0.2.11 bytes (`7ec3f5b` pin-built-launcher game, logs in
+`integrateddynamics-fillratio/`, copies as `e2e-fillratio-*.log` in
+`evidence/integrateddynamics/`; the forwarded-pull hazard protocol held —
+backups before every forwarded pull, `restore-hazard.sh` + hash-check +
+gates after each, and the canonical `sdk-test.log` now carries this slice's
+50-test forwarded log with the backup and baseline updated to its sha):
+
+| Leg | Log | Result |
+|---|---|---|
+| package leg | `e2e-fillratio-default.log` | **PASS** + `EXIT:0`: A–G, Q–S, T, U/U2, V/V2, W (battery fillratio `0.5` at 500,000 channel 8, `0` empty, `1` full; capacity, amount and booleans exact; `caninsert` refused), X (generator fillratio `1` at 32,000), X2, H–P — same run |
+| selftest: `SELFTEST=R` (demands ratio 0.6) | `e2e-fillratio-selftest-r.log` | **FAIL** `W (half fillratio exact): the exact fillratio is 0.5, expected 0.6` + `EXIT:1` |
+| selftests: `SELFTEST=B` / `SELFTEST=D` | `e2e-fillratio-selftest-b.log`, `e2e-fillratio-selftest-d.log` | **FAIL** `the cable's value is 15, expected 14` + `EXIT:1` (both) |
+| control: same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-fillratio-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
+| forwarded e2e attempt | `e2e-fillratio-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
+
 Harness facts this leg taught (kept for the next slice):
 
 - Re-selecting an already-selected aspect is a same-value block-entity merge,
@@ -1686,7 +1781,19 @@ chunk, the multipart renderer, per-face channels). Recorded for this migration a
 
 ## Changelog for the resubmission
 
-> Version 0.2.10 adds slice 10, the Machine Reader energy booleans `isfull`,
+> Version 0.2.11 adds slice 11, the Machine Reader `fillratio` aspect
+> (upstream `DOUBLE_ENERGYFILLRATIO`): the info readout reports the exact
+> stored share of capacity (for example `fillratio:0.5` on a battery charged
+> to 500,000 of 1,000,000 FE, `fillratio:1` full and `fillratio:0` empty, and
+> `fillratio:1` on the Coal Generator at its full 32,000 FE) while the
+> channel carries the ratio scaled to 0..15 (8 at half). The Machine
+> Reader's energy family is now complete at this pin; `caninsert`,
+> `canextract`, `isenergy`, `isreceiver` and `isprovider` stay refused by
+> name because the pin handler exposes no such query. Proven in game on the
+> 0.2.11 bytes in the same run as every earlier leg (game built with the
+> pin-built launcher while launcher 0.2.109 refuses the new SDK index);
+> SELFTEST=R inverts the parsed half-battery ratio and fails naming the
+> observed value. Version 0.2.10 adds slice 10, the Machine Reader energy booleans `isfull`,
 > `isempty` and `isnonempty` (upstream `BOOLEAN_ISENERGYFULL`,
 > `BOOLEAN_ISENERGYEMPTY` and `BOOLEAN_ISENERGYNONEMPTY`): facing an empty
 > Energy Battery the info readout reports exact `isempty:15` with `isfull:0`

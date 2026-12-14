@@ -386,11 +386,12 @@ pub fn fluid_redstone_level(amount: u64) -> u8 {
 /// Machine Reader part (`PartTypeMachineReader`): `amount` and `capacity`
 /// integers, a `fillratio` double, and eight booleans (`isenergy`, `isreceiver`,
 /// `isprovider`, `canextract`, `caninsert`, `isfull`, `isempty`, `isnonempty`).
-/// This port carries `amount` (slice 7), `capacity` (slice 9) and the three
-/// amount/capacity booleans `isfull`/`isempty`/`isnonempty` (slice 10) - the
-/// target storage's stored energy and its maximum, 0 when no storage answers
-/// on the part's side. `fillratio` and the can-receive/can-extract/applicability
-/// booleans stay refused by name (the pin handler has no such query).
+/// This port carries `amount` (slice 7), `capacity` (slice 9), the three
+/// amount/capacity booleans `isfull`/`isempty`/`isnonempty` (slice 10) and
+/// `fillratio` (slice 11) - the target storage's stored energy and its
+/// maximum, 0 when no storage answers on the part's side. The
+/// can-receive/can-extract/applicability booleans stay refused by name (the
+/// pin handler has no such query).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MachineAspect {
     /// `read.integer.fe.amount`: the stored energy of the storage on the
@@ -405,16 +406,21 @@ pub enum MachineAspect {
     IsEmpty,
     /// `read.boolean.fe.isnonempty`: the storage holds something (15/0).
     IsNonEmpty,
+    /// `read.double.fe.fillratio`: stored energy as a share of the maximum
+    /// (the exact quotient is the readout; the channel carries its 0..15
+    /// analog clamp).
+    FillRatio,
 }
 
 impl MachineAspect {
     /// Every aspect this slice carries, in the order `info` lists them.
-    pub const ALL: [MachineAspect; 5] = [
+    pub const ALL: [MachineAspect; 6] = [
         MachineAspect::Amount,
         MachineAspect::Capacity,
         MachineAspect::IsFull,
         MachineAspect::IsEmpty,
         MachineAspect::IsNonEmpty,
+        MachineAspect::FillRatio,
     ];
 
     /// The aspect a saved aspect name selects; `None` for a name this slice does
@@ -426,6 +432,7 @@ impl MachineAspect {
             "isfull" => Some(MachineAspect::IsFull),
             "isempty" => Some(MachineAspect::IsEmpty),
             "isnonempty" => Some(MachineAspect::IsNonEmpty),
+            "fillratio" => Some(MachineAspect::FillRatio),
             _ => None,
         }
     }
@@ -438,6 +445,7 @@ impl MachineAspect {
             MachineAspect::IsFull => "isfull",
             MachineAspect::IsEmpty => "isempty",
             MachineAspect::IsNonEmpty => "isnonempty",
+            MachineAspect::FillRatio => "fillratio",
         }
     }
 }
@@ -451,6 +459,19 @@ impl MachineAspect {
 /// all three, as upstream's null storage does; every buffer this package
 /// declares has capacity > 0, so present-buffer readings match upstream
 /// exactly (see the gate log for the present 0-capacity edge).
+/// Upstream's `fillratio` double (Aspects.java:648-657): the stored energy as
+/// a share of the maximum, 0.0 for an absent storage and 0.0 when the maximum
+/// is 0. The absent storage answers (0, 0) here, so both edges read 0.0
+/// exactly as upstream's null storage and capacity-0 guard do.
+#[must_use]
+pub fn machine_fill_ratio(stored: u32, capacity: u32) -> f64 {
+    if capacity == 0 {
+        0.0
+    } else {
+        f64::from(stored) / f64::from(capacity)
+    }
+}
+
 pub fn machine_reading(aspect: MachineAspect, stored: u32, capacity: u32) -> u64 {
     match aspect {
         MachineAspect::Amount => u64::from(stored),
@@ -458,6 +479,12 @@ pub fn machine_reading(aspect: MachineAspect, stored: u32, capacity: u32) -> u64
         MachineAspect::IsFull => u64::from(u8::from(capacity > 0 && stored == capacity) * 15),
         MachineAspect::IsEmpty => u64::from(u8::from(capacity > 0 && stored == 0) * 15),
         MachineAspect::IsNonEmpty => u64::from(u8::from(stored != 0) * 15),
+        // The double's exact quotient is the readout (see `machine_fill_ratio`);
+        // the integer a network sees is its analog clamp, round(ratio * 15),
+        // saturated so an over-full answer can never exceed the channel.
+        MachineAspect::FillRatio => (machine_fill_ratio(stored, capacity) * 15.0)
+            .round()
+            .clamp(0.0, 15.0) as u64,
     }
 }
 
@@ -1249,8 +1276,9 @@ mod tests {
         // Slice 7 carries upstream's INTEGER_ENERGYSTORED (`Aspects.Read.Machine`,
         // property `amount`); slice 9 adds INTEGER_ENERGYCAPACITY (property
         // `capacity`, Aspects.java:643-647); slice 10 adds the energy booleans
-        // `isfull`/`isempty`/`isnonempty` (Aspects.java:626-637). The fillratio,
-        // caninsert/canextract and applicability booleans do not parse here.
+        // `isfull`/`isempty`/`isnonempty` (Aspects.java:626-637); slice 11 adds
+        // `fillratio` (Aspects.java:648-657). The caninsert/canextract and
+        // applicability booleans do not parse here.
         assert_eq!(
             MachineAspect::ALL,
             [
@@ -1259,6 +1287,7 @@ mod tests {
                 MachineAspect::IsFull,
                 MachineAspect::IsEmpty,
                 MachineAspect::IsNonEmpty,
+                MachineAspect::FillRatio,
             ]
         );
         assert_eq!(
@@ -1286,7 +1315,11 @@ mod tests {
             Some(MachineAspect::IsNonEmpty)
         );
         assert_eq!(MachineAspect::IsNonEmpty.name(), "isnonempty");
-        assert_eq!(MachineAspect::from_name("fillratio"), None);
+        assert_eq!(
+            MachineAspect::from_name("fillratio"),
+            Some(MachineAspect::FillRatio)
+        );
+        assert_eq!(MachineAspect::FillRatio.name(), "fillratio");
         assert_eq!(MachineAspect::from_name("caninsert"), None);
         assert_eq!(MachineAspect::from_name("canextract"), None);
         assert_eq!(MachineAspect::from_name("applicable"), None);
@@ -1347,6 +1380,46 @@ mod tests {
         assert_eq!(
             machine_redstone_level(machine_reading(MachineAspect::IsNonEmpty, 0, 1_000_000)),
             0
+        );
+    }
+
+    #[test]
+    fn the_fillratio_reads_the_stored_share_of_the_capacity() {
+        // Upstream's fillratio double (Aspects.java:648-657): stored / capacity
+        // as a double, 0.0 for an absent storage and 0.0 when capacity is 0.
+        // The port's info readout prints this quotient exactly (Rust f64
+        // Display: 0.5 / 1 / 0); the channel carries round(ratio * 15).
+        assert_eq!(
+            MachineAspect::from_name("fillratio"),
+            Some(MachineAspect::FillRatio)
+        );
+        assert_eq!(MachineAspect::FillRatio.name(), "fillratio");
+        assert_eq!(machine_fill_ratio(500_000, 1_000_000), 0.5);
+        assert_eq!(machine_fill_ratio(1_000_000, 1_000_000), 1.0);
+        assert_eq!(machine_fill_ratio(0, 1_000_000), 0.0);
+        assert_eq!(machine_fill_ratio(32_000, 32_000), 1.0);
+        assert_eq!(machine_fill_ratio(16_000, 32_000), 0.5);
+        // Capacity-0 edge (upstream's explicit guard) and absent storage.
+        assert_eq!(machine_fill_ratio(0, 0), 0.0);
+        assert_eq!(machine_fill_ratio(7, 0), 0.0);
+        // Channel clamp: round(ratio * 15), saturated at 15.
+        assert_eq!(
+            machine_reading(MachineAspect::FillRatio, 500_000, 1_000_000),
+            8
+        );
+        assert_eq!(
+            machine_reading(MachineAspect::FillRatio, 1_000_000, 1_000_000),
+            15
+        );
+        assert_eq!(machine_reading(MachineAspect::FillRatio, 0, 1_000_000), 0);
+        assert_eq!(machine_reading(MachineAspect::FillRatio, 0, 0), 0);
+        assert_eq!(
+            machine_redstone_level(machine_reading(
+                MachineAspect::FillRatio,
+                500_000,
+                1_000_000
+            )),
+            8
         );
     }
 
