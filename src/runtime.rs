@@ -273,27 +273,64 @@ pub fn world_reading(aspect: WorldAspect, view: WorldView) -> u8 {
 }
 
 /// An Inventory Reader aspect: the part of upstream's `Aspects.Read.Inventory`
-/// this slice carries. Upstream registers ten aspects; only the integer ones
-/// (`count`, `slots`, `slotsfilled`) fit the network's one-integer channel
-/// exact, and this slice carries the brief's minimum, `count`. The boolean
-/// aspects would map as 15/0 like the World Reader's; `fillratio` (double),
-/// `itemstacks` (list) and the item-stack slot (object) need typed values.
+/// this port carries. Upstream registers ten aspects; slice 5 carried `count`
+/// and slice 13 adds the remaining integer, boolean and double aspects. The
+/// `itemstacks` list and the item-stack slot object need typed values and
+/// stay refused by name. Every reading is a pure function of the per-slot
+/// counts the pin's `ITEMS` handler answers (its length is the slot count);
+/// the booleans read 15/0 like the World Reader's, and `fillratio`'s exact
+/// quotient is the readout while its channel carries round(ratio × 15), as
+/// slices 11–12 do (see the gate log for the edges).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InventoryAspect {
     /// `read.integer.inventory.count`: the summed stack counts of the
     /// container on the part's face (0 for an empty or absent inventory).
     Count,
+    /// `read.integer.inventory.slots`: how many slots the handler answers
+    /// (0 for an absent inventory).
+    Slots,
+    /// `read.integer.inventory.slotsfilled`: how many slots hold anything.
+    SlotsFilled,
+    /// `read.boolean.inventory.full`: every slot holds something (15/0;
+    /// vacuously true for an absent inventory, as upstream's null reads).
+    Full,
+    /// `read.boolean.inventory.empty`: no slot holds anything (15/0).
+    Empty,
+    /// `read.boolean.inventory.nonempty`: some slot holds something (15/0).
+    NonEmpty,
+    /// `read.boolean.inventory.applicable`: an inventory is present (15/0).
+    Applicable,
+    /// `read.double.inventory.fillratio`: filled slots as a share of all
+    /// slots (the exact quotient is the readout; the channel carries its
+    /// 0..15 analog clamp).
+    FillRatio,
 }
 
 impl InventoryAspect {
-    /// Every aspect this slice carries, in the order `info` lists them.
-    pub const ALL: [InventoryAspect; 1] = [InventoryAspect::Count];
+    /// Every aspect this port carries, in the order `info` lists them.
+    pub const ALL: [InventoryAspect; 8] = [
+        InventoryAspect::Count,
+        InventoryAspect::Slots,
+        InventoryAspect::SlotsFilled,
+        InventoryAspect::Full,
+        InventoryAspect::Empty,
+        InventoryAspect::NonEmpty,
+        InventoryAspect::Applicable,
+        InventoryAspect::FillRatio,
+    ];
 
-    /// The aspect a saved aspect name selects; `None` for a name this slice does
+    /// The aspect a saved aspect name selects; `None` for a name this port does
     /// not carry (including `none`, a face that never had one chosen).
     pub fn from_name(name: &str) -> Option<InventoryAspect> {
         match name {
             "count" => Some(InventoryAspect::Count),
+            "slots" => Some(InventoryAspect::Slots),
+            "slotsfilled" => Some(InventoryAspect::SlotsFilled),
+            "full" => Some(InventoryAspect::Full),
+            "empty" => Some(InventoryAspect::Empty),
+            "nonempty" => Some(InventoryAspect::NonEmpty),
+            "applicable" => Some(InventoryAspect::Applicable),
+            "fillratio" => Some(InventoryAspect::FillRatio),
             _ => None,
         }
     }
@@ -302,6 +339,13 @@ impl InventoryAspect {
     pub fn name(self) -> &'static str {
         match self {
             InventoryAspect::Count => "count",
+            InventoryAspect::Slots => "slots",
+            InventoryAspect::SlotsFilled => "slotsfilled",
+            InventoryAspect::Full => "full",
+            InventoryAspect::Empty => "empty",
+            InventoryAspect::NonEmpty => "nonempty",
+            InventoryAspect::Applicable => "applicable",
+            InventoryAspect::FillRatio => "fillratio",
         }
     }
 }
@@ -317,10 +361,35 @@ pub fn inventory_count(slot_counts: &[u32]) -> u64 {
 
 /// The exact reading an Inventory Reader aspect takes from the per-slot stack
 /// counts of the container on its face (0 for an empty slot, in slot order).
+/// The booleans read 15/0 with upstream's null-inventory edges on an absent
+/// handler (empty slice: full and empty true, nonempty and applicable
+/// false); `fillratio`'s integer is its analog channel clamp, while
+/// [`inventory_fill_ratio`] gives the exact quotient for the readout.
 pub fn inventory_reading(aspect: InventoryAspect, slot_counts: &[u32]) -> u64 {
+    let filled = slot_counts.iter().filter(|&&count| count > 0).count();
     match aspect {
         InventoryAspect::Count => inventory_count(slot_counts),
+        InventoryAspect::Slots => slot_counts.len() as u64,
+        InventoryAspect::SlotsFilled => filled as u64,
+        InventoryAspect::Full => u64::from(u8::from(filled == slot_counts.len()) * 15),
+        InventoryAspect::Empty => u64::from(u8::from(filled == 0) * 15),
+        InventoryAspect::NonEmpty => u64::from(u8::from(filled > 0) * 15),
+        InventoryAspect::Applicable => u64::from(u8::from(!slot_counts.is_empty()) * 15),
+        InventoryAspect::FillRatio => (inventory_fill_ratio(slot_counts) * 15.0)
+            .round()
+            .clamp(0.0, 15.0) as u64,
     }
+}
+
+/// Upstream's inventory `fillratio` double (Aspects.java:470-481): filled
+/// slots over all slots, 0.0 for an absent inventory. A present 0-slot
+/// handler would divide 0/0 upstream (NaN); this port reads 0.0, the
+/// slices 11–12 guard carried over, and an absent handler is
+/// indistinguishable from one here (see the gate log).
+#[must_use]
+pub fn inventory_fill_ratio(slot_counts: &[u32]) -> f64 {
+    let filled = slot_counts.iter().filter(|&&count| count > 0).count();
+    machine_fill_ratio(filled as u32, slot_counts.len() as u32)
 }
 
 /// The redstone level an exact inventory reading gives a cable network: the
@@ -1244,18 +1313,94 @@ mod tests {
     #[test]
     fn the_count_aspect_round_trips_its_name() {
         // Slice 5 carries upstream's INTEGER_COUNT (`Aspects.Read.Inventory`, the summed
-        // stack counts); the other integer aspects and every typed aspect do not parse here.
-        assert_eq!(InventoryAspect::ALL, [InventoryAspect::Count]);
+        // stack counts); slice 13 adds the remaining integer, boolean and double
+        // aspects. The list/object aspects do not parse here.
+        assert_eq!(
+            InventoryAspect::ALL,
+            [
+                InventoryAspect::Count,
+                InventoryAspect::Slots,
+                InventoryAspect::SlotsFilled,
+                InventoryAspect::Full,
+                InventoryAspect::Empty,
+                InventoryAspect::NonEmpty,
+                InventoryAspect::Applicable,
+                InventoryAspect::FillRatio,
+            ]
+        );
         assert_eq!(
             InventoryAspect::from_name("count"),
             Some(InventoryAspect::Count)
         );
         assert_eq!(InventoryAspect::Count.name(), "count");
-        assert_eq!(InventoryAspect::from_name("slots"), None);
-        assert_eq!(InventoryAspect::from_name("slotsfilled"), None);
-        assert_eq!(InventoryAspect::from_name("empty"), None);
-        assert_eq!(InventoryAspect::from_name("fillratio"), None);
+        assert_eq!(
+            InventoryAspect::from_name("slots"),
+            Some(InventoryAspect::Slots)
+        );
+        assert_eq!(
+            InventoryAspect::from_name("slotsfilled"),
+            Some(InventoryAspect::SlotsFilled)
+        );
+        assert_eq!(
+            InventoryAspect::from_name("full"),
+            Some(InventoryAspect::Full)
+        );
+        assert_eq!(
+            InventoryAspect::from_name("empty"),
+            Some(InventoryAspect::Empty)
+        );
+        assert_eq!(
+            InventoryAspect::from_name("nonempty"),
+            Some(InventoryAspect::NonEmpty)
+        );
+        assert_eq!(
+            InventoryAspect::from_name("applicable"),
+            Some(InventoryAspect::Applicable)
+        );
+        assert_eq!(
+            InventoryAspect::from_name("fillratio"),
+            Some(InventoryAspect::FillRatio)
+        );
+        assert_eq!(InventoryAspect::from_name("itemstacks"), None);
         assert_eq!(InventoryAspect::from_name("none"), None);
+    }
+
+    #[test]
+    fn the_inventory_aspects_read_slots_filled_and_booleans_per_slot() {
+        // Upstream's remaining inventory aspects (Aspects.java:398-481) over
+        // the per-slot counts the pin handler answers (0 for an empty slot).
+        let empty27 = [0u32; 27];
+        let seven = {
+            let mut slots = [0u32; 27];
+            slots[0] = 7;
+            slots
+        };
+        let absent: [u32; 0] = [];
+        assert_eq!(inventory_reading(InventoryAspect::Slots, &empty27), 27);
+        assert_eq!(inventory_reading(InventoryAspect::Slots, &absent), 0);
+        assert_eq!(inventory_reading(InventoryAspect::SlotsFilled, &empty27), 0);
+        assert_eq!(inventory_reading(InventoryAspect::SlotsFilled, &seven), 1);
+        assert_eq!(
+            inventory_reading(InventoryAspect::SlotsFilled, &[1, 0, 64]),
+            2
+        );
+        // Booleans read 15/0; full is vacuously true on an absent handler,
+        // exactly upstream's null-inventory reading.
+        assert_eq!(inventory_reading(InventoryAspect::Empty, &empty27), 15);
+        assert_eq!(inventory_reading(InventoryAspect::Empty, &absent), 15);
+        assert_eq!(inventory_reading(InventoryAspect::Empty, &seven), 0);
+        assert_eq!(inventory_reading(InventoryAspect::NonEmpty, &seven), 15);
+        assert_eq!(inventory_reading(InventoryAspect::NonEmpty, &empty27), 0);
+        assert_eq!(inventory_reading(InventoryAspect::Full, &empty27), 0);
+        assert_eq!(inventory_reading(InventoryAspect::Full, &absent), 15);
+        assert_eq!(inventory_reading(InventoryAspect::Full, &[1, 64, 1]), 15);
+        assert_eq!(inventory_reading(InventoryAspect::Applicable, &empty27), 15);
+        assert_eq!(inventory_reading(InventoryAspect::Applicable, &absent), 0);
+        // FillRatio channel clamp is round(filled/slots * 15).
+        assert_eq!(inventory_reading(InventoryAspect::FillRatio, &seven), 1);
+        assert_eq!(inventory_reading(InventoryAspect::FillRatio, &empty27), 0);
+        assert_eq!(inventory_reading(InventoryAspect::FillRatio, &absent), 0);
+        assert_eq!(inventory_reading(InventoryAspect::FillRatio, &[1, 1]), 15);
     }
 
     #[test]

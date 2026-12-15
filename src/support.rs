@@ -30,9 +30,9 @@ use crate::runtime::{
     GENERATOR_CAPACITY, GENERATOR_FE_PER_TICK, InventoryAspect, MachineAspect, Part, PartSlots,
     Pos, TypedValue, WorldAspect, WorldView, battery_energy_per_tick, channel_value,
     collect_network, face_of_normal, fluid_fill_ratio, fluid_reading, fluid_redstone_level,
-    inventory_reading, inventory_redstone_level, is_signal_source, machine_fill_ratio,
-    machine_reading, machine_redstone_level, neighbours, signal_for_face, status_for,
-    world_reading,
+    inventory_fill_ratio, inventory_reading, inventory_redstone_level, is_signal_source,
+    machine_fill_ratio, machine_reading, machine_redstone_level, neighbours, signal_for_face,
+    status_for, world_reading,
 };
 use crate::{BATTERY, CABLE, CARD, GENERATOR, STORE};
 
@@ -1893,12 +1893,14 @@ fn inventories_line(
             let side = Direction::ALL[face].opposite();
             let aspect = inventory_aspect(&*host, level, pos, face);
             let counts = inventory_counts(&mut *host, level, target, side);
-            format!(
-                "{}={}:{}",
-                FACE_NAMES[face],
-                aspect.name(),
-                inventory_reading(aspect, &counts)
-            )
+            // `fillratio` is upstream's double: its exact quotient is the
+            // readout (see slice 11's machine fillratio), while
+            // `inventory_reading` carries only the channel clamp.
+            let value = match aspect {
+                InventoryAspect::FillRatio => format!("{}", inventory_fill_ratio(&counts)),
+                _ => format!("{}", inventory_reading(aspect, &counts)),
+            };
+            format!("{}={}:{}", FACE_NAMES[face], aspect.name(), value)
         })
         .collect::<Vec<_>>()
         .join(",")

@@ -1,4 +1,4 @@
-# Integrated Dynamics → Horizon (slices 1–12)
+# Integrated Dynamics → Horizon (slices 1–13)
 
 Port of **Integrated Dynamics 1.38.2** (`CyclopsMC/IntegratedDynamics`, **MIT**
 per the jar's `META-INF/neoforge.mods.toml`), Minecraft 1.21.1 NeoForge, from
@@ -10,7 +10,8 @@ Provenance, the jar inventory and the upstream behaviour:
 [`FINDINGS.md`](FINDINGS.md). The jar is kept at
 `ports/_shared/carry-work/integrateddynamics/`.
 
-**Package version 0.2.12** — slice 12 (the Fluid Reader remaining aspects;
+**Package version 0.2.13** — slice 13 (the Inventory Reader remaining
+aspects; slice 12's 0.2.12 was the Fluid Reader remaining aspects;
 slice 11's 0.2.11 was the Machine Reader `fillratio` aspect;
 slice 10's 0.2.10 was the energy booleans
 `isfull`/`isempty`/`isnonempty`) at
@@ -1128,26 +1129,99 @@ pin-built launcher
 | control: same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
 | forwarded e2e attempt | `e2e-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
 
+## Slice 13: the Inventory Reader remaining aspects
+
+**Chosen from** gap 2's inventory remainder (slice 5 carried only `count`),
+gate-first (logged in
+`ports/_shared/evidence/integrateddynamics-inventoryaspects/gate.log`). The
+gate question was the pin `ITEMS` handler's size read: it exists —
+slice 5's route already reads `handler.size()` and per-slot
+`handler.amount(slot)` — so the slice is EXPRESSIBLE with no new surface.
+Upstream at tag `1.21.1-1.38.2` (commit
+`807508c12286c26dd7d97b059bdb450f18af6ca8`), re-read this slice:
+`Aspects.java:398-481` (`Read.Inventory`): `full` (every slot nonempty;
+null/absent reads true), `empty`, `nonempty`, `applicable` (non-null),
+integers `count` (carried), `slots`, `slotsfilled`, and double `fillratio`
+(filled/slots).
+
+### What the slice does
+
+- **Seven aspects** per Inventory Reader face beside `count`: `slots`,
+  `slotsfilled`, `full`, `empty`, `nonempty`, `applicable`, `fillratio`,
+  selected by the operator aspect command. Readings are pure functions of
+  the per-slot counts slice 5 already reads: `slots` is the slice length,
+  `slotsfilled` the nonzero entries, booleans exact 15/0, `fillratio` the
+  exact quotient in the info readout (`fillratio:0.037037037037037035` at
+  1 of 27 filled) with the channel at round(ratio × 15), slices 11–12 form.
+- **Runtime**: `InventoryAspect` grows to the eight aspects above;
+  `inventory_reading` gains the arms and `inventory_fill_ratio` carries the
+  quotient. No support route change beyond the readout spelling.
+- **Still refused by name**: `itemstacks` (list) and the item-stack slot
+  (object), `blocked(typed-value: value-types)`.
+
+### Deliberate deviations
+
+| Upstream | Here | Why |
+|---|---|---|
+| `applicable` is `inventory != null`: a present 0-slot handler reads true | reads false | an absent handler and a 0-slot handler both yield an empty count slice here; indistinguishable at this route (no container reached has 0 slots) |
+| `fillratio` of a present 0-slot handler is 0/0 = NaN | reads 0.0 | the slices 11–12 guard; absent reads 0.0 exactly as upstream |
+
+### Coverage (slice 13)
+
+| family in the jar | state | where |
+|---|---|---|
+| aspect `slots` exact (27) on the chest | **tested** | e2e U (`inventories east=slots:27`) |
+| aspect `slotsfilled` exact 0/1/2/27 across the fills | **tested** | e2e U (`slotsfilled:0` empty, `:1` at 7 items, `:2` at 25, `:27` all filled) |
+| booleans `empty`/`nonempty`/`full`/`applicable` exact | **tested** | e2e U (empty: `empty:15`, `applicable:15`, `nonempty:0`, `full:0`; all-filled: `full:15`) |
+| aspect `fillratio` exact quotient | **tested** | e2e U (`fillratio:0.037037037037037035` at 1/27 filled, channel/probe 1) |
+| aspect `count` still exact (7/25/27/0) | **tested** | e2e U (existing assertions, SELFTEST=I intact) |
+| aspects `itemstacks` / item-stack slot | **blocked(typed-value: value-types)** | `itemstacks` refused by name in e2e U |
+| slices 1–12 (all readers, battery, generator, energy/fluid aspects) | **tested same run** | e2e A–T, U2, V/V2, W/W2, X/X2, H–P on the 0.2.13 bytes |
+
+### Red → green (slice 13, TDD)
+
+1. **Red**: new inventory tests failed forwarded exit 101 (no variants,
+   `sdk-test-red-forwarded.log`). **Green**: the eight-variant
+   `InventoryAspect` arms — **52 tests pass forwarded**
+   (`sdk-test-final-forwarded.log`).
+
+### In-game legs (slice 13)
+
+Launcher 0.2.109 refuses the `7ec3f5b` SDK index (forwarded launcher build
+exit 7, `launcher-build-forwarded.log`; local queue at that step 5/5
+running, 7 waiting — compile steps forwarded first per the placement rule,
+e2e legs scoped-local after their own forwarded attempts). The modded game
+was built with the pin-built launcher
+(`HORIZON_LAUNCHER_OVERRIDE=ports/_shared/bin/launcher-pinbuilt-7ec3f5b/horizon-launcher`,
+`launcher-build-pinbuilt-local.log`, exit 0). Legs in
+`ports/_shared/evidence/integrateddynamics-inventoryaspects/` as `e2e-*.log`
+(copies as `e2e-inventoryaspects-*.log` in `evidence/integrateddynamics/`):
+
+| Leg | Log | Result |
+|---|---|---|
+| package leg | `e2e-default.log` | **PASS** + `EXIT:0`: A–G, Q/R/S, T, U (chest `slots:27`, `slotsfilled` 0/1/2/27, booleans exact incl. `full:15` at 27 filled, `fillratio:0.037037037037037035`, `itemstacks` refused), U2, V/V2, W/W2, X/X2, H–P — same run |
+| selftest: `SELFTEST=N` (empty boolean channel demands 14) | `e2e-selftest-n.log` | **FAIL** `U (empty boolean channel): the cable's value is 15, expected 14` + `EXIT:1` |
+| selftest: `SELFTEST=I` (count channel demands 8) | `e2e-selftest-i.log` | **FAIL** `U (7 items channel): the cable's value is 7, expected 8` + `EXIT:1` |
+| control: same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
+| forwarded e2e attempts (default and control legs, each logged) | `e2e-forwarded.log`, `e2e-control-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
+
 ## Next slice
 
-The Fluid Reader's integer/boolean/double family is complete; the remaining
-reader remainder by gap 2 is the **Inventory Reader's other aspects**
-(slice 5 carried only `count`): upstream's inventory booleans
-(`full`/`empty`/`nonempty`/`applicable`) and integers (`slots`,
-`slotsfilled`) are pure functions of the per-slot counts the pin's `ITEMS`
-handler already answers for `count` (slot count from its size, filled
-slots from non-zero counts). Gate first: re-cite the upstream inventory
-definitions (`Aspects.java` inventory family) and verify the pin handler
-answers slot size beside counts at `7ec3f5b` — expected expressible with no
-new surface; if the size read is absent, stop `blocked(<symbol>)` keeping
-0.2.12 green. In-game assertion if expressible: on the 27-slot chest,
-empty reads `empty:15`/`slots:27`/`slotsfilled:0` exact (the differential),
-7 items read `nonempty:15`/`slotsfilled:7` exact with `count:7` consistent,
-a SELFTEST inversion fails EXIT:1 naming the observed value, and every
-earlier leg (A–P incl. fluid aspects, energy booleans and fillratio) green
-in the same run. String/list stay `blocked(typed-value: value-types)`. (The
-remaining machines of gap 6 — squeezer, drying basin — wait on the menril
-chain, gap 5.)
+All three readers' integer/boolean/double families are now complete at this
+pin (Inventory: count/slots/slotsfilled/booleans/fillratio; Fluid: ten
+aspects; Machine energy: amount/capacity/booleans/fillratio). What stands by
+gap: the typed-value system itself (gap 8: variable cards binding readers
+to typed channels — the logic programmer, string/list values, and every
+list/object aspect across readers), the five refused machine booleans
+(waiting on a pin can-receive/can-extract/simulate query), and gap 6's
+machines (squeezer, drying basin) waiting on the menril chain (gap 5).
+Next slice proposal: **the menril chain minimum (gap 5)** — gate first on
+the upstream menril content (sapling/block/chunk equivalents and their
+recipes) against the pin's block/item surfaces, carrying the smallest
+honest subset (one obtainable/producible menril item asserted in game by
+give/place/readback) with every earlier leg green in the same run; absent a
+surface, stop `blocked(<symbol>)` keeping 0.2.13 green. String/list stay
+`blocked(typed-value: value-types)`.
 
 ## Pin migration to `0a875da` (2026-11-21)
 
@@ -1800,6 +1874,21 @@ gates after each, and the canonical `sdk-test.log` now carries this slice's
 | control: same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-fluidaspects-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
 | forwarded e2e attempt | `e2e-fluidaspects-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
 
+Fresh legs on the 0.2.13 bytes (`7ec3f5b` pin-built-launcher game, logs in
+`integrateddynamics-inventoryaspects/`, copies as `e2e-inventoryaspects-*.log`
+in `evidence/integrateddynamics/`; the forwarded-pull hazard protocol held —
+backups before every forwarded pull, `restore-hazard.sh` + hash-check +
+gates after each, and the canonical `sdk-test.log` now carries this slice's
+52-test forwarded log with the backup and baseline updated to its sha):
+
+| Leg | Log | Result |
+|---|---|---|
+| package leg | `e2e-inventoryaspects-default.log` | **PASS** + `EXIT:0`: A–G, Q–S, T, U (inventory aspects: `slots:27`, `slotsfilled` 0/1/2/27, booleans exact, `fillratio:0.037037037037037035`), U2, V/V2, W/W2, X/X2, H–P — same run |
+| selftest: `SELFTEST=N` (demands empty channel 14) | `e2e-inventoryaspects-selftest-n.log` | **FAIL** `U (empty boolean channel): the cable's value is 15, expected 14` + `EXIT:1` |
+| selftest: `SELFTEST=I` (demands count channel 8) | `e2e-inventoryaspects-selftest-i.log` | **FAIL** `U (7 items channel): the cable's value is 7, expected 8` + `EXIT:1` |
+| control: same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-inventoryaspects-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
+| forwarded e2e attempts | `e2e-inventoryaspects-forwarded.log`, `e2e-inventoryaspects-control-forwarded.log` | `missing horizon-client` + `EXIT:1` (each leg attempted forwarded first) — the local legs above passed |
+
 Harness facts this leg taught (kept for the next slice):
 
 - Re-selecting an already-selected aspect is a same-value block-entity merge,
@@ -1874,7 +1963,18 @@ chunk, the multipart renderer, per-face channels). Recorded for this migration a
 
 ## Changelog for the resubmission
 
-> Version 0.2.12 adds slice 12, the Fluid Reader's remaining aspects
+> Version 0.2.13 adds slice 13, the Inventory Reader's remaining aspects
+> (`slots`, `slotsfilled`, `full`, `empty`, `nonempty`, `applicable` and
+> `fillratio` beside slice 5's `count`): facing a 27-slot chest the info
+> readout reports exact `slots:27`, `slotsfilled` counts, the booleans at
+> 15/0 (empty chest `empty:15`, all-filled `full:15`) and the fillratio
+> quotient (for example 0.037037037037037035 at one filled slot). All three
+> readers' integer, boolean and double families are now complete at this
+> pin. Proven in game on the 0.2.13 bytes in the same run as every earlier
+> leg (game built with the pin-built launcher while launcher 0.2.109
+> refuses the new SDK index); SELFTEST=N and SELFTEST=I invert the two
+> parsed channels and fail naming the observed values. Version 0.2.12 adds
+> slice 12, the Fluid Reader's remaining aspects
 > (`totalamount`, `capacity`, `totalcapacity`, `tanks`, `full`, `empty`,
 > `nonempty`, `applicable` and `fillratio` beside slice 6's `amount`):
 > facing a water cauldron at level 1 the info readout reports exact

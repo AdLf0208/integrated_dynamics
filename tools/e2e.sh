@@ -52,8 +52,12 @@
 #     (`inventories east=count:N`, unclamped) into the cable channel (clamped
 #     0..15): 7 items read 7 at the cable and the writer's probe, 25 items read
 #     exact 25 with the channel/probe clamped to 15, an empty chest reads 0
-#     (the differential); right-clicking a cable face with the Inventory
-#     Reader item places it; an uncarried inventory aspect is refused.
+#     (the differential) with the remaining aspects exact (`slots` 27,
+#     `slotsfilled` 0/1/2/27 across the fills, `empty`/`applicable` 15 and
+#     `nonempty`/`full` 0 empty, `fillratio` the exact filled share, `full`
+#     15 only with all 27 slots filled); right-clicking a cable face with
+#     the Inventory Reader item places it; an uncarried inventory aspect
+#     (`itemstacks`) is refused.
 #  V  a Fluid Reader facing a water cauldron reads its exact amount
 #     (`fluids east=amount:N` millibuckets, unclamped) into the cable channel
 #     (clamped 0..15): an empty cauldron reads 0 (the differential) with the
@@ -148,6 +152,7 @@ EXPECT_WORLD_LIGHT=${EXPECT_WORLD_LIGHT:-15}
 EXPECT_TYPED=${EXPECT_TYPED:-7}
 EXPECT_LONG=${EXPECT_LONG:-3000000000}
 EXPECT_INV=${EXPECT_INV:-7}
+EXPECT_EMPTY_INV=${EXPECT_EMPTY_INV:-15}
 EXPECT_FLUID=${EXPECT_FLUID:-333}
 EXPECT_RATIO_FLUID=${EXPECT_RATIO_FLUID:-0.333}
 EXPECT_ENERGY=${EXPECT_ENERGY:-500000}
@@ -163,6 +168,7 @@ case "$SELFTEST" in
     T|t) EXPECT_TYPED=8 ;;        # the Variable Store holds 7; Q must fail
     L|l) EXPECT_LONG=2999999999 ;; # the Variable Store holds 3000000000; T must fail
     I|i) EXPECT_INV=8 ;;          # the chest holds 7 items; U must fail
+    N|n) EXPECT_EMPTY_INV=14 ;;   # the empty chest's empty boolean is 15; U must fail
     F|f) EXPECT_FLUID=334 ;;      # the cauldron holds 333 mB; V must fail
     G|g) EXPECT_RATIO_FLUID=0.334 ;; # level 1 reads fillratio 0.333; V's ratio check must fail
     E|e) EXPECT_ENERGY=500001 ;;  # the battery holds 500000 FE; W must fail
@@ -355,6 +361,42 @@ inv_exact() { # parse the exact count (`east=count:25`) from the newest inventor
 
 expect_inv() { # expect_inv EXPECTED LABEL
     [ "$INV_COUNT" = "$1" ] || fail "$2: the exact inventory count is $INV_COUNT, expected $1"
+}
+
+inv_aspect_select() { # inv_aspect_select X Y Z FACE NAME LABEL
+    say "integrateddynamics aspect $1 $2 $3 $4 $5"
+    ctl wait 12 >/dev/null
+    local reply
+    reply=$(newest '\): aspect ')
+    echo "  ${reply:-no aspect reply}" >&2
+    case "$reply" in
+        *"aspect $5"*) ;;
+        *) fail "$6: the aspect command did not report $5: ${reply:-no reply}" ;;
+    esac
+}
+
+inv_value() { # inv_value NAME: parse `east=NAME:N` from the newest inventories line
+    local line
+    line=$(newest 'inventories ')
+    INV_VALUE=$(sed -n "s/.*east=$1:\([0-9][0-9]*\).*/\1/p" <<<"${line:-}")
+    echo "  ${line:-no inventories reply}" >&2
+    [ -n "$INV_VALUE" ] || fail "the inventories $1 readout did not parse: ${line:-no reply}"
+}
+
+expect_inv_value() { # expect_inv_value EXPECTED LABEL NAME
+    [ "$INV_VALUE" = "$1" ] || fail "$2: the exact $3 inventory reading is $INV_VALUE, expected $1"
+}
+
+inv_ratio() { # parse the exact fillratio (`east=fillratio:0.037...`) from the newest inventories line
+    local line
+    line=$(newest 'inventories ')
+    INV_RATIO=$(sed -n 's/.*east=fillratio:\([0-9][0-9.]*\).*/\1/p' <<<"${line:-}")
+    echo "  ${line:-no inventories reply}" >&2
+    [ -n "$INV_RATIO" ] || fail "the inventories fillratio readout did not parse: ${line:-no reply}"
+}
+
+expect_inv_ratio() { # expect_inv_ratio EXPECTED LABEL
+    [ "$INV_RATIO" = "$1" ] || fail "$2: the exact inventory fillratio is $INV_RATIO, expected $1"
 }
 
 chest_fill() { # chest_fill SLOT ITEM COUNT
@@ -814,8 +856,55 @@ run() {
         *) fail "U: the info aspects line does not report east=count: ${inv_aspects:-no reply}" ;;
     esac
     lamp_dark $((XI - 3)) $YI $ZI "U (empty chest)"
+    inv_aspect_select $((XI - 1)) $YI $ZI east empty "U (empty boolean)"
+    info $((XI - 1)) $YI $ZI
+    expect_value "$EXPECT_EMPTY_INV" active "U (empty boolean channel)"
+    inv_value empty
+    expect_inv_value "$EXPECT_EMPTY_INV" "U (empty boolean exact)" empty
+    probe $((XI - 3)) $YI $ZI
+    [ "$PROBE_VALUE" = "15" ] || fail "U: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XI - 3)) $YI $ZI "U (empty boolean)"
+    inv_aspect_select $((XI - 1)) $YI $ZI east slots "U (empty slots)"
+    info $((XI - 1)) $YI $ZI
+    expect_value 15 active "U (slots clamped channel)"
+    inv_value slots
+    expect_inv_value 27 "U (slots exact)" slots
+    probe $((XI - 3)) $YI $ZI
+    [ "$PROBE_VALUE" = "15" ] || fail "U: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    inv_aspect_select $((XI - 1)) $YI $ZI east slotsfilled "U (empty slotsfilled)"
+    info $((XI - 1)) $YI $ZI
+    expect_value 0 inactive "U (empty slotsfilled channel)"
+    inv_value slotsfilled
+    expect_inv_value 0 "U (empty slotsfilled exact)" slotsfilled
+    lamp_dark $((XI - 3)) $YI $ZI "U (empty slotsfilled)"
+    inv_aspect_select $((XI - 1)) $YI $ZI east applicable "U (empty applicable)"
+    info $((XI - 1)) $YI $ZI
+    expect_value 15 active "U (empty applicable channel)"
+    inv_value applicable
+    expect_inv_value 15 "U (empty applicable exact)" applicable
+    lamp_lit $((XI - 3)) $YI $ZI "U (empty applicable)"
+    inv_aspect_select $((XI - 1)) $YI $ZI east full "U (empty full)"
+    info $((XI - 1)) $YI $ZI
+    expect_value 0 inactive "U (empty full channel)"
+    inv_value full
+    expect_inv_value 0 "U (empty full exact)" full
+    lamp_dark $((XI - 3)) $YI $ZI "U (empty full)"
+    inv_aspect_select $((XI - 1)) $YI $ZI east nonempty "U (empty nonempty)"
+    info $((XI - 1)) $YI $ZI
+    expect_value 0 inactive "U (empty nonempty channel)"
+    inv_value nonempty
+    expect_inv_value 0 "U (empty nonempty exact)" nonempty
+    lamp_dark $((XI - 3)) $YI $ZI "U (empty nonempty)"
     chest_fill 0 minecraft:stone 7
     ctl wait 10 >/dev/null
+    info $((XI - 1)) $YI $ZI
+    expect_value 15 active "U (7 items nonempty channel)"
+    inv_value nonempty
+    expect_inv_value 15 "U (7 items nonempty exact)" nonempty
+    probe $((XI - 3)) $YI $ZI
+    [ "$PROBE_VALUE" = "15" ] || fail "U: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XI - 3)) $YI $ZI "U (7 items nonempty)"
+    inv_aspect_select $((XI - 1)) $YI $ZI east count "U (7 items count)"
     info $((XI - 1)) $YI $ZI
     expect_value "$EXPECT_INV" active "U (7 items channel)"
     inv_exact
@@ -823,9 +912,31 @@ run() {
     probe $((XI - 3)) $YI $ZI
     [ "$PROBE_VALUE" = "$EXPECT_INV" ] || fail "U: the probe at the lamp reads $PROBE_VALUE, expected $EXPECT_INV"
     lamp_lit $((XI - 3)) $YI $ZI "U (7 items)"
+    inv_aspect_select $((XI - 1)) $YI $ZI east slotsfilled "U (7 items slotsfilled)"
+    info $((XI - 1)) $YI $ZI
+    expect_value 1 active "U (7 items slotsfilled channel)"
+    inv_value slotsfilled
+    expect_inv_value 1 "U (7 items slotsfilled exact)" slotsfilled
+    probe $((XI - 3)) $YI $ZI
+    [ "$PROBE_VALUE" = "1" ] || fail "U: the probe at the lamp reads $PROBE_VALUE, expected 1"
+    inv_aspect_select $((XI - 1)) $YI $ZI east fillratio "U (7 items fillratio)"
+    info $((XI - 1)) $YI $ZI
+    expect_value 1 active "U (7 items fillratio channel)"
+    inv_ratio
+    expect_inv_ratio "0.037037037037037035" "U (7 items fillratio exact)"
+    probe $((XI - 3)) $YI $ZI
+    [ "$PROBE_VALUE" = "1" ] || fail "U: the probe at the lamp reads $PROBE_VALUE, expected 1"
     chest_fill 0 minecraft:stone 20
     chest_fill 1 minecraft:dirt 5
     ctl wait 10 >/dev/null
+    info $((XI - 1)) $YI $ZI
+    expect_value 1 active "U (25 items fillratio channel)"
+    inv_aspect_select $((XI - 1)) $YI $ZI east slotsfilled "U (25 items slotsfilled)"
+    info $((XI - 1)) $YI $ZI
+    expect_value 2 active "U (25 items slotsfilled channel)"
+    inv_value slotsfilled
+    expect_inv_value 2 "U (25 items slotsfilled exact)" slotsfilled
+    inv_aspect_select $((XI - 1)) $YI $ZI east count "U (25 items count)"
     info $((XI - 1)) $YI $ZI
     expect_value 15 active "U (25 items clamped channel)"
     inv_exact
@@ -833,24 +944,39 @@ run() {
     probe $((XI - 3)) $YI $ZI
     [ "$PROBE_VALUE" = "15" ] || fail "U: the probe at the lamp reads $PROBE_VALUE, expected 15"
     lamp_lit $((XI - 3)) $YI $ZI "U (25 items)"
-    chest_clear 0
-    chest_clear 1
+    for slot in $(seq 0 26); do chest_fill "$slot" minecraft:stone 1; done
     ctl wait 10 >/dev/null
+    info $((XI - 1)) $YI $ZI
+    expect_value 15 active "U (27 items clamped channel)"
+    inv_exact
+    expect_inv 27 "U (27 items exact)"
+    lamp_lit $((XI - 3)) $YI $ZI "U (27 items)"
+    inv_aspect_select $((XI - 1)) $YI $ZI east slotsfilled "U (full slotsfilled)"
+    info $((XI - 1)) $YI $ZI
+    expect_value 15 active "U (full slotsfilled channel)"
+    inv_value slotsfilled
+    expect_inv_value 27 "U (full slotsfilled exact)" slotsfilled
+    inv_aspect_select $((XI - 1)) $YI $ZI east full "U (full boolean)"
+    info $((XI - 1)) $YI $ZI
+    expect_value 15 active "U (full boolean channel)"
+    inv_value full
+    expect_inv_value 15 "U (full boolean exact)" full
+    probe $((XI - 3)) $YI $ZI
+    [ "$PROBE_VALUE" = "15" ] || fail "U: the probe at the lamp reads $PROBE_VALUE, expected 15"
+    lamp_lit $((XI - 3)) $YI $ZI "U (full boolean)"
+    for slot in $(seq 0 26); do chest_clear "$slot"; done
+    ctl wait 10 >/dev/null
+    info $((XI - 1)) $YI $ZI
+    expect_value 0 inactive "U (cleared chest full channel)"
+    inv_value full
+    expect_inv_value 0 "U (cleared chest full exact)" full
+    lamp_dark $((XI - 3)) $YI $ZI "U (cleared chest)"
+    inv_aspect_select $((XI - 1)) $YI $ZI east count "U (cleared chest count)"
     info $((XI - 1)) $YI $ZI
     expect_value 0 inactive "U (cleared chest channel)"
     inv_exact
     expect_inv 0 "U (cleared chest exact)"
-    lamp_dark $((XI - 3)) $YI $ZI "U (cleared chest)"
-    say "integrateddynamics aspect $((XI - 1)) $YI $ZI east count"
-    ctl wait 8 >/dev/null
-    local inv_reply
-    inv_reply=$(newest '\): aspect ')
-    echo "  ${inv_reply:-no aspect reply}" >&2
-    case "$inv_reply" in
-        *"aspect count"*) ;;
-        *) fail "U: the aspect command did not report count: ${inv_reply:-no reply}" ;;
-    esac
-    say "integrateddynamics aspect $((XI - 1)) $YI $ZI east slots"
+    say "integrateddynamics aspect $((XI - 1)) $YI $ZI east itemstacks"
     ctl wait 12 >/dev/null
     local inv_refusal
     inv_refusal=$(newest 'unknown aspect')
