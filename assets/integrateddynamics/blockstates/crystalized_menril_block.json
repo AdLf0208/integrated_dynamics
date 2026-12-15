@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "integrateddynamics:block/crystalized_menril_block"
+    }
+  }
+}

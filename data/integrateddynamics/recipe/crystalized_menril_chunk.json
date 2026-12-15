@@ -1,0 +1,12 @@
+{
+  "category": "misc",
+  "group": "integrateddynamics:crystalized_menril",
+  "ingredients": [
+    "integrateddynamics:crystalized_menril_block"
+  ],
+  "result": {
+    "count": 9,
+    "id": "integrateddynamics:crystalized_menril_chunk"
+  },
+  "type": "minecraft:crafting_shapeless"
+}

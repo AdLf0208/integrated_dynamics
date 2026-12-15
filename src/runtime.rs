@@ -665,6 +665,15 @@ pub fn machine_redstone_level(amount: u64) -> u8 {
     amount.min(15) as u8
 }
 
+/// The crystalized menril block's id (upstream
+/// `BlockCrystalizedMenrilBlockConfig`, strength 1.5, snow sound).
+pub const CRYSTALIZED_MENRIL_BLOCK_ID: &str = "integrateddynamics:crystalized_menril_block";
+
+/// Crystalized menril chunks in one crystalized menril block: upstream's
+/// crafting cycle (9 chunks shaped into the block; the block shapelessly
+/// back into 9 chunks).
+pub const MENRIL_CHUNKS_PER_BLOCK: u32 = 9;
+
 /// The Energy Battery's default capacity in FE (upstream
 /// `BlockEnergyBatteryConfig.capacity`).
 pub const BATTERY_CAPACITY: i32 = 1_000_000;
@@ -1552,6 +1561,23 @@ mod tests {
         assert_eq!(fluid_reading(FluidAspect::FillRatio, &full), 15);
         assert_eq!(fluid_reading(FluidAspect::FillRatio, &empty), 0);
         assert_eq!(fluid_reading(FluidAspect::FillRatio, &absent), 0);
+    }
+
+    #[test]
+    fn the_crystalized_menril_cycle_conserves_chunks() {
+        // Upstream's crafting cycle (slice 14 gate): nine crystalized menril
+        // chunks craft one crystalized menril block, and the block breaks
+        // back into nine chunks (crafting_shaped CCC/CCC/CCC and its
+        // shapeless inverse) - the cycle conserves chunks exactly.
+        assert_eq!(MENRIL_CHUNKS_PER_BLOCK, 9);
+        assert_eq!(
+            CRYSTALIZED_MENRIL_BLOCK_ID,
+            "integrateddynamics:crystalized_menril_block"
+        );
+        let chunks_per_block = |blocks: u32| blocks * MENRIL_CHUNKS_PER_BLOCK;
+        assert_eq!(chunks_per_block(1), 9);
+        assert_eq!(chunks_per_block(2), 18);
+        assert_eq!(chunks_per_block(0), 0);
     }
 
     #[test]

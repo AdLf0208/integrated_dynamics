@@ -1,4 +1,4 @@
-# Integrated Dynamics → Horizon (slices 1–13)
+# Integrated Dynamics → Horizon (slices 1–14)
 
 Port of **Integrated Dynamics 1.38.2** (`CyclopsMC/IntegratedDynamics`, **MIT**
 per the jar's `META-INF/neoforge.mods.toml`), Minecraft 1.21.1 NeoForge, from
@@ -10,7 +10,8 @@ Provenance, the jar inventory and the upstream behaviour:
 [`FINDINGS.md`](FINDINGS.md). The jar is kept at
 `ports/_shared/carry-work/integrateddynamics/`.
 
-**Package version 0.2.13** — slice 13 (the Inventory Reader remaining
+**Package version 0.2.14** — slice 14 (the menril chain minimum: the
+crystalized menril block; slice 13's 0.2.13 was the Inventory Reader remaining
 aspects; slice 12's 0.2.12 was the Fluid Reader remaining aspects;
 slice 11's 0.2.11 was the Machine Reader `fillratio` aspect;
 slice 10's 0.2.10 was the energy booleans
@@ -1205,23 +1206,94 @@ was built with the pin-built launcher
 | control: same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
 | forwarded e2e attempts (default and control legs, each logged) | `e2e-forwarded.log`, `e2e-control-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
 
+## Slice 14: the menril chain minimum (crystalized menril block)
+
+**Chosen from** gap 5, gate-first (logged in
+`ports/_shared/evidence/integrateddynamics-menril/gate.log`). Upstream chain
+at tag `1.21.1-1.38.2`: menril sapling → tree (log/leaves) → squeezer
+(log → 1000 mB menril resin, `recipe/squeezer/base/menril_resin_logs.json`)
+→ drying basin (1000 mB resin → crystalized menril block, duration 150) →
+crafting cycle block ↔ 9 chunks. The chunk item has been carried since
+slice 1; this slice carries the block end of the cycle. Per-part gate
+verdicts and the blocked list are in the gate log.
+
+### What the slice does
+
+- **`integrateddynamics:crystalized_menril_block`** — upstream's plain
+  storage block (snow sound, strength 1.5: `BlockCrystalizedMenrilBlockConfig
+  :17-20`), declared as content (horizon block declaration, cube_all model,
+  upstream texture carried under the port's MIT asset precedent, self-drop
+  loot table). No block entity, no new code path beyond the cycle constants.
+- **Crafting cycle recipes** in the port's flat recipe form: nine chunks
+  shaped into the block and the block shapelessly back into nine chunks
+  (upstream `crystalized_menril_block.json` /
+  `crystalized_menril_chunk.json`), joining the carried chunk item.
+- **Runtime**: `CRYSTALIZED_MENRIL_BLOCK_ID` / `MENRIL_CHUNKS_PER_BLOCK`
+  constants pinning the cycle numbers, with a conservation test.
+
+### Deliberate deviations
+
+| Upstream | Here | Why |
+|---|---|---|
+| The block is produced by the drying basin from menril resin; the tree/squeezer/basin are gap 6/worldgen | the block is declared content, obtainable in game by give; its production machines stand blocked per the gate | smallest honest gap-5 subset at this pin; no invented production route |
+| Both cycle recipes craft in a crafting table | recipes land as data (package-inspected); the harness has no crafting-table assertion surface (recorded since slice 8; the cable recipe is likewise carried uncrafted) | deviation from the parity rule's letter, following the port's standing recipe precedent, stated here and in coverage |
+
+### Coverage (slice 14, gap 5 per part)
+
+| family in the jar | state | where |
+|---|---|---|
+| `crystalized_menril_chunk` item (carried since slice 1) | **tested** (fresh) | e2e Y (given x1 held, parsed exact from the inventory) |
+| `crystalized_menril_block` place/readback/break | **tested** | e2e Y (placed state reads back bare, breaks to air) |
+| chunk↔block crafting cycle recipes | **declared, not crafted in game** | both recipe files in the package (zip-listed in the slice report); no crafting-table surface in this harness — see deviations |
+| block loot table | **declared** | self-drop loot table in the package (26.3 singular condition); creative break drops nothing to assert |
+| menril sapling/tree (log, leaves, wood set, berries) | **blocked(worldgen/tree-growth)** | refused by name in e2e Y (`menril_sapling` unknown block type) |
+| menril resin fluid + bucket | **blocked(no-squeezer-machine)** | production is gap 6's squeezer |
+| squeezer / drying basin production of resin and block | **blocked(no-machine)** | gap 6; the machines' own slice gates them |
+| slices 1–13 (all legs) | **tested same run** | e2e A–X2, Y, H–P on the 0.2.14 bytes |
+
+### Red → green (slice 14, TDD)
+
+1. **Red**: the cycle test failed forwarded exit 101 (no constants,
+   `sdk-test-red-forwarded.log`). **Green**: the two constants —
+   **53 tests pass forwarded** (`sdk-test-final-forwarded.log`).
+
+### In-game legs (slice 14)
+
+Launcher builds forwarded failed exit 7 (remote has no 7ec3f5b Nightly —
+the known sync gap); the modded game was built with the pin-built launcher
+(`HORIZON_LAUNCHER_OVERRIDE=ports/_shared/bin/launcher-pinbuilt-7ec3f5b/horizon-launcher`,
+`launcher-build-pinbuilt-local.log`, exit 0). Legs in
+`ports/_shared/evidence/integrateddynamics-menril/` as `e2e-*.log` (copies
+as `e2e-menril-*.log` in `evidence/integrateddynamics/`):
+
+| Leg | Log | Result |
+|---|---|---|
+| package leg | `e2e-default.log` | **PASS** + `EXIT:0`: A–G, Q/R/S, T, U/U2, V/V2, W/W2, X/X2, Y (chunk held x1 parsed, block placed/read back/broken, `menril_sapling` refused), H–P — same run |
+| selftest: `SELFTEST=M` (chunk count demands 2) | `e2e-selftest-m.log` | **FAIL** `Y: held crystalized menril chunks are 1, expected 2` + `EXIT:1` |
+| control: same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
+| forwarded e2e attempts (default, SELFTEST=M, control — each logged) | `e2e-forwarded.log`, `e2e-selftest-m-forwarded.log`, `e2e-control-forwarded.log` | `missing horizon-client` + `EXIT:1` — the e2e-client precedent; the local legs above passed |
+
+The first default attempt failed at Y's break (player out of reach of the
+block — harness bug, fixed by teleporting adjacent; assertions unchanged);
+the fresh default leg above supersedes it.
+
 ## Next slice
 
-All three readers' integer/boolean/double families are now complete at this
-pin (Inventory: count/slots/slotsfilled/booleans/fillratio; Fluid: ten
-aspects; Machine energy: amount/capacity/booleans/fillratio). What stands by
-gap: the typed-value system itself (gap 8: variable cards binding readers
-to typed channels — the logic programmer, string/list values, and every
-list/object aspect across readers), the five refused machine booleans
-(waiting on a pin can-receive/can-extract/simulate query), and gap 6's
-machines (squeezer, drying basin) waiting on the menril chain (gap 5).
-Next slice proposal: **the menril chain minimum (gap 5)** — gate first on
-the upstream menril content (sapling/block/chunk equivalents and their
-recipes) against the pin's block/item surfaces, carrying the smallest
-honest subset (one obtainable/producible menril item asserted in game by
-give/place/readback) with every earlier leg green in the same run; absent a
-surface, stop `blocked(<symbol>)` keeping 0.2.13 green. String/list stay
-`blocked(typed-value: value-types)`.
+Gap 6's first machine now that its block end exists: **the Squeezer
+minimum** — upstream squeezes menril_log (and planks) into menril resin
+fluid (`recipe/squeezer/base/menril_resin_logs.json`: 1 log → 1000 mB).
+Gate first: the menril log as a declared plain block (same content form
+slice 14 proved for the crystalized block; the tree itself stays
+blocked(worldgen)), the squeezer block with a declared fluid buffer
+carrying the squeezed resin (the slice 8 generator-buffer precedent for a
+machine whose upstream output is a fluid push), and the resin fluid
+surface at the pin. In-game assertion if expressible: insert one menril
+log, tick to completion, read back exact `amount:1000` resin through a
+facing Fluid Reader (empty differential first), SELFTEST inversion EXIT:1
+naming observed, and every earlier leg (A–Y incl. the block cycle data)
+green in the same run; absent a surface, stop `blocked(<symbol>)` keeping
+0.2.14 green. The drying basin (resin → crystalized block) follows once
+resin exists in game. String/list stay `blocked(typed-value: value-types)`.
 
 ## Pin migration to `0a875da` (2026-11-21)
 
@@ -1889,7 +1961,24 @@ gates after each, and the canonical `sdk-test.log` now carries this slice's
 | control: same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-inventoryaspects-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
 | forwarded e2e attempts | `e2e-inventoryaspects-forwarded.log`, `e2e-inventoryaspects-control-forwarded.log` | `missing horizon-client` + `EXIT:1` (each leg attempted forwarded first) — the local legs above passed |
 
+Fresh legs on the 0.2.14 bytes (`7ec3f5b` pin-built-launcher game, logs in
+`integrateddynamics-menril/`, copies as `e2e-menril-*.log` in
+`evidence/integrateddynamics/`; the forwarded-pull hazard protocol held —
+backups before every forwarded pull, `restore-hazard.sh` + hash-check +
+gates after each, and the canonical `sdk-test.log` now carries this slice's
+53-test forwarded log with the backup and baseline updated to its sha):
+
+| Leg | Log | Result |
+|---|---|---|
+| package leg | `e2e-menril-default.log` | **PASS** + `EXIT:0`: A–G, Q–S, T, U/U2, V/V2, W/W2, X/X2, Y (chunk held x1, block placed/read back/broken, sapling refused), H–P — same run |
+| selftest: `SELFTEST=M` (demands chunk count 2) | `e2e-menril-selftest-m.log` | **FAIL** `Y: held crystalized menril chunks are 1, expected 2` + `EXIT:1` |
+| control: same Nightly **without** the package (`GAME=$CONTROL_GAME`) | `e2e-menril-control.log` | **FAIL** `no /integrateddynamics info reply` + `EXIT:1` |
+| forwarded e2e attempts | `e2e-menril-forwarded.log`, `e2e-menril-control-forwarded.log` (plus `e2e-selftest-m-forwarded.log` in the slice dir) | `missing horizon-client` + `EXIT:1` (each leg attempted forwarded first) — the local legs above passed |
+
 Harness facts this leg taught (kept for the next slice):
+
+- `ctl break` needs the player within reach of the target block: teleport
+  adjacent first (the Y leg's first attempt failed at 6+ blocks).
 
 - Re-selecting an already-selected aspect is a same-value block-entity merge,
   which the pin answers `Ok(false)` (no change): the product replies "the
@@ -1963,7 +2052,17 @@ chunk, the multipart renderer, per-face channels). Recorded for this migration a
 
 ## Changelog for the resubmission
 
-> Version 0.2.13 adds slice 13, the Inventory Reader's remaining aspects
+> Version 0.2.14 adds slice 14, the menril chain minimum (gap 5): the
+> crystalized menril block as declared content (placed, read back and
+> broken in game, with its self-drop loot table) joining the crystalized
+> menril chunk carried since 0.2.0, plus both crafting cycle recipes
+> (nine chunks shaped into the block and back). The tree, resin fluid and
+> the squeezer/drying-basin production route stand blocked per part in the
+> notes (worldgen and gap 6 machines). Proven in game on the 0.2.14 bytes
+> in the same run as every earlier leg (game built with the pin-built
+> launcher); SELFTEST=M inverts the held-chunk count and fails naming the
+> observed value. Version 0.2.13 adds slice 13, the Inventory Reader's
+> remaining aspects
 > (`slots`, `slotsfilled`, `full`, `empty`, `nonempty`, `applicable` and
 > `fillratio` beside slice 5's `count`): facing a 27-slot chest the info
 > readout reports exact `slots:27`, `slotsfilled` counts, the booleans at

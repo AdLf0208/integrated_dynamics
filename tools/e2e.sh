@@ -102,6 +102,10 @@
 #     stored FE unchanged.
 #  X2 right-clicking the Coal Generator with coal puts it in the fuel slot
 #     (parsed `fuel 1`; the coal then loads, `burning` max 1600).
+#  Y  the menril chain minimum: a given crystalized menril chunk is held x1
+#     (parsed from the inventory), a crystalized menril block placed there
+#     reads back its bare state and breaks away, and an uncarried menril
+#     block id (`menril_sapling`) is refused.
 #
 # SELFTEST=1 flips phase H's expected light level (the World Reader gives 15, the
 # run demands 14): the new family's assertion must FAIL. SELFTEST=A does the same
@@ -153,6 +157,7 @@ EXPECT_TYPED=${EXPECT_TYPED:-7}
 EXPECT_LONG=${EXPECT_LONG:-3000000000}
 EXPECT_INV=${EXPECT_INV:-7}
 EXPECT_EMPTY_INV=${EXPECT_EMPTY_INV:-15}
+EXPECT_CHUNK=${EXPECT_CHUNK:-1}
 EXPECT_FLUID=${EXPECT_FLUID:-333}
 EXPECT_RATIO_FLUID=${EXPECT_RATIO_FLUID:-0.333}
 EXPECT_ENERGY=${EXPECT_ENERGY:-500000}
@@ -169,6 +174,7 @@ case "$SELFTEST" in
     L|l) EXPECT_LONG=2999999999 ;; # the Variable Store holds 3000000000; T must fail
     I|i) EXPECT_INV=8 ;;          # the chest holds 7 items; U must fail
     N|n) EXPECT_EMPTY_INV=14 ;;   # the empty chest's empty boolean is 15; U must fail
+    M|m) EXPECT_CHUNK=2 ;;        # one chunk was given; Y must fail
     F|f) EXPECT_FLUID=334 ;;      # the cauldron holds 333 mB; V must fail
     G|g) EXPECT_RATIO_FLUID=0.334 ;; # level 1 reads fillratio 0.333; V's ratio check must fail
     E|e) EXPECT_ENERGY=500001 ;;  # the battery holds 500000 FE; W must fail
@@ -1534,6 +1540,37 @@ run() {
     [ "$GEN_MAX" = "1600" ] || fail "X2: the clicked coal did not load (burning max $GEN_MAX)"
     [ "$GEN_ENERGY" -eq $((20 * GEN_BURNING)) ] \
         || fail "X2: energy $GEN_ENERGY is not 20 x burning $GEN_BURNING"
+
+    echo "== Y: the crystalized menril chunk and block (menril chain minimum) =="
+    ctl give integrateddynamics:crystalized_menril_chunk 1 >/dev/null
+    ctl wait 12 >/dev/null
+    local chunk_count
+    chunk_count=$(ctl inventory | jq -r '[.. | objects | select((.id // .item // "") | test("crystalized_menril_chunk")) | (.count // .n // .amount // empty)] | first // 0')
+    echo "  held crystalized menril chunks: $chunk_count" >&2
+    [ "$chunk_count" = "$EXPECT_CHUNK" ] || fail "Y: held crystalized menril chunks are $chunk_count, expected $EXPECT_CHUNK"
+    set_block $((XG + 4)) $Y $ZG "integrateddynamics:crystalized_menril_block"
+    ctl wait 10 >/dev/null
+    [ "$(block_name $((XG + 4)) $Y $ZG)" = "integrateddynamics:crystalized_menril_block" ] \
+        || fail "Y: the placed block does not read back crystalized_menril_block: $(block_name $((XG + 4)) $Y $ZG)"
+    [ "$(block_state $((XG + 4)) $Y $ZG)" = "integrateddynamics:crystalized_menril_block" ] \
+        || fail "Y: the placed block state is not the bare block: $(block_state $((XG + 4)) $Y $ZG)"
+    echo "  placed block reads back: $(block_state $((XG + 4)) $Y $ZG)" >&2
+    ctl command "execute in minecraft:the_end run tp @s $((XG + 3)).5 $Y $ZG.5" >/dev/null
+    ctl wait 8 >/dev/null
+    ctl break $((XG + 4)) $Y $ZG >/dev/null 2>&1 || true
+    ctl wait 12 >/dev/null
+    [ "$(block_name $((XG + 4)) $Y $ZG)" != "integrateddynamics:crystalized_menril_block" ] \
+        || fail "Y: the crystalized menril block did not break"
+    echo "  after break the position reads: $(block_name $((XG + 4)) $Y $ZG)" >&2
+    set_block $((XG + 4)) $Y $ZG "integrateddynamics:menril_sapling"
+    ctl wait 8 >/dev/null
+    local unknown_reply
+    unknown_reply=$(newest 'Unknown block type')
+    echo "  ${unknown_reply:-no refusal reply}" >&2
+    case "$unknown_reply" in
+        *"Unknown block type"*) ;;
+        *) fail "Y: an uncarried menril block id was not refused: ${unknown_reply:-no reply}" ;;
+    esac
 
     echo "== slice 2: the World Reader, in a roofed Overworld chamber =="
     world_arena
