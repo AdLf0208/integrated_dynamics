@@ -48,6 +48,12 @@ pub(crate) const FLUID_READER: &str = "integrateddynamics:part_fluid_reader";
 /// The Machine Reader part item.
 pub(crate) const MACHINE_READER: &str = "integrateddynamics:part_machine_reader";
 
+/// The Entity Reader part item.
+pub(crate) const ENTITY_READER: &str = "integrateddynamics:part_entity_reader";
+
+/// The Block Reader part item.
+pub(crate) const BLOCK_READER: &str = "integrateddynamics:part_block_reader";
+
 /// The Energy Battery block (and its item): the energy store a Machine
 /// Reader faces.
 pub(crate) const BATTERY: &str = "integrateddynamics:energy_battery";
@@ -55,6 +61,30 @@ pub(crate) const BATTERY: &str = "integrateddynamics:energy_battery";
 /// The Coal Generator block (and its item): burns coal into its declared
 /// buffer, another store a facing Machine Reader reads.
 pub(crate) const GENERATOR: &str = "integrateddynamics:coal_generator";
+
+/// The Squeezer block (and its item): squeezes a menril log into its
+/// declared resin tank.
+pub(crate) const SQUEEZER: &str = "integrateddynamics:squeezer";
+
+/// The Menril Log block (and its item): the squeezer's input.
+pub(crate) const MENRIL_LOG: &str = "integrateddynamics:menril_log";
+
+/// The Menril Sapling block (and its item): grows the menril tree on a
+/// random tick (slice 20).
+pub(crate) const SAPLING: &str = "integrateddynamics:menril_sapling";
+
+/// The Menril Leaves block (and its item): the grown tree's foliage.
+pub(crate) const LEAVES: &str = "integrateddynamics:menril_leaves";
+
+/// The Mechanical Squeezer block (and its item): squeezes logs with FE.
+pub(crate) const MECHSQUEEZER: &str = "integrateddynamics:mechanical_squeezer";
+
+/// The Mechanical Drying Basin block (and its item): powered fast drying.
+pub(crate) const MECHBASIN: &str = "integrateddynamics:mechanical_drying_basin";
+
+/// The Drying Basin block (and its item): dries resin into crystalized
+/// menril.
+pub(crate) const BASIN: &str = "integrateddynamics:drying_basin";
 
 /// The Variable Store block (and its item): holds one typed value.
 pub(crate) const STORE: &str = "integrateddynamics:variablestore";
@@ -209,6 +239,135 @@ impl BlockEntityPart for GeneratorEntity {
     }
 }
 
+/// The Squeezer's block Part: clicking it with a menril log squeezes the
+/// log into its tank (upstream's dropped-item path is the recorded gap).
+struct Squeezer;
+
+#[mod_api::horizon_part]
+impl BlockPart for Squeezer {
+    fn use_item_on(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut UseItemOnEvent<'_>,
+    ) -> Option<mod_api::InteractionResult> {
+        support::on_squeezer_use_item_on(host, event)
+    }
+}
+
+/// The Squeezer's block-entity Part (its saved resin tank). It does not
+/// tick: squeezing is instant on the action, and a facing cable reads the
+/// tank through the `FLUIDS` capability.
+struct SqueezerEntity;
+
+#[mod_api::horizon_part]
+impl BlockPart for SqueezerEntity {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for SqueezerEntity {
+    fn block_entity(
+        &self,
+        level: mod_api::LevelSide,
+        event: &mut BlockEntityEvent<'_>,
+    ) -> Option<mod_api::Compound> {
+        support::on_squeezer_block_entity(level, event)
+    }
+}
+
+/// The Drying Basin's block-entity Part (its saved resin tank, progress and
+/// output). It ticks: each tick queues the basin, and the level tick's end
+/// runs the drying where the block entity is back in the world.
+struct BasinEntity;
+
+#[mod_api::horizon_part]
+impl BlockPart for BasinEntity {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for BasinEntity {
+    fn block_entity(
+        &self,
+        level: mod_api::LevelSide,
+        event: &mut BlockEntityEvent<'_>,
+    ) -> Option<mod_api::Compound> {
+        support::on_basin_block_entity(level, event)
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        support::on_basin_block_entity_tick(host, event);
+    }
+}
+
+/// The Mechanical Squeezer's block-entity Part (its saved energy buffer,
+/// resin tank, progress, input and output). It ticks like the generator's.
+struct MechSqueezerEntity;
+
+#[mod_api::horizon_part]
+impl BlockPart for MechSqueezerEntity {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for MechSqueezerEntity {
+    fn block_entity(
+        &self,
+        level: mod_api::LevelSide,
+        event: &mut BlockEntityEvent<'_>,
+    ) -> Option<mod_api::Compound> {
+        support::on_mech_squeezer_block_entity(level, event)
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        support::on_mech_block_entity_tick(host, event);
+    }
+}
+
+/// The Mechanical Drying Basin's block-entity Part (its saved energy
+/// buffer, resin tank, progress and output).
+struct MechBasinEntity;
+
+#[mod_api::horizon_part]
+impl BlockPart for MechBasinEntity {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for MechBasinEntity {
+    fn block_entity(
+        &self,
+        level: mod_api::LevelSide,
+        event: &mut BlockEntityEvent<'_>,
+    ) -> Option<mod_api::Compound> {
+        support::on_mech_basin_block_entity(level, event)
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        support::on_mech_block_entity_tick(host, event);
+    }
+}
+
+/// The Menril Sapling's block Part: its random tick advances the stage
+/// and then grows the minimum menril tree (slice 20). The Part owns the
+/// behaviour, so the oak-sapling template's own growth never runs.
+struct Sapling;
+
+#[mod_api::horizon_part]
+impl BlockPart for Sapling {
+    fn random_tick(
+        &self,
+        level: &mut dyn mod_api::LevelWriteHost,
+        event: &mut mod_api::RandomTickEvent,
+    ) -> Flow {
+        support::on_sapling_random_tick(level, event)
+    }
+}
+
 /// The mod itself holds nothing: the cable's cross-call state is in `support`,
 /// because a Part is a separate object the `Hooks` instance cannot reach.
 #[derive(Default)]
@@ -262,6 +421,57 @@ impl Hooks for Mod {
         // The declared buffer the Machine Reader reads the generated FE
         // through (`support::declare_generator_energy`).
         support::declare_generator_energy(r, &generator);
+        let squeezer = r.block_key(SQUEEZER);
+        r.attach_block_part(squeezer, "squeezer", Arc::new(Squeezer));
+        let squeezer_kind = r.declare_block_entity_type("squeezer", vec![SQUEEZER.to_owned()]);
+        if let Err(error) =
+            r.attach_block_entity_part(&squeezer_kind, "squeezer_entity", Arc::new(SqueezerEntity))
+        {
+            support::warn_refused(error);
+        }
+        // The declared resin tank the Fluid Reader reads through the pin's
+        // FLUIDS capability (`support::declare_squeezer_fluids`), and the
+        // tank-only resin fluid itself: without the declaration the pin
+        // cannot resolve the fluid id its tank handler reads by.
+        support::declare_squeezer_fluids(r, &squeezer);
+        let _ = r.declare_fluid("menril_resin");
+        let _ = r.declare_fluid("liquid_chorus");
+        let basin = r.block_key(BASIN);
+        let basin_kind = r.declare_block_entity_type("dryingbasin", vec![BASIN.to_owned()]);
+        if let Err(error) =
+            r.attach_block_entity_part(&basin_kind, "dryingbasin_entity", Arc::new(BasinEntity))
+        {
+            support::warn_refused(error);
+        }
+        // The declared resin tank the recipe drains at completion
+        // (`support::declare_basin_fluids`).
+        support::declare_basin_fluids(r, &basin);
+        let mechsqueezer = r.block_key(MECHSQUEEZER);
+        let mechsqueezer_kind =
+            r.declare_block_entity_type("mechanicalsqueezer", vec![MECHSQUEEZER.to_owned()]);
+        if let Err(error) = r.attach_block_entity_part(
+            &mechsqueezer_kind,
+            "mechanicalsqueezer_entity",
+            Arc::new(MechSqueezerEntity),
+        ) {
+            support::warn_refused(error);
+        }
+        support::declare_mech_squeezer_fluids(r, &mechsqueezer);
+        support::declare_mech_energy(r, &mechsqueezer);
+        let mechbasin = r.block_key(MECHBASIN);
+        let mechbasin_kind =
+            r.declare_block_entity_type("mechanicaldryingbasin", vec![MECHBASIN.to_owned()]);
+        if let Err(error) = r.attach_block_entity_part(
+            &mechbasin_kind,
+            "mechanicaldryingbasin_entity",
+            Arc::new(MechBasinEntity),
+        ) {
+            support::warn_refused(error);
+        }
+        support::declare_mech_basin_fluids(r, &mechbasin);
+        support::declare_mech_energy(r, &mechbasin);
+        let sapling = r.block_key(SAPLING);
+        r.attach_block_part(sapling, "menrilsapling", Arc::new(Sapling));
     }
 
     /// After a level's tick: recompute every cable network that ticked in this
@@ -270,6 +480,16 @@ impl Hooks for Mod {
         if let HostSide::Server(host) = host {
             support::on_level_tick_post(host, event.level);
         }
+    }
+
+    /// An entity joined the level: the item frame registry the Entity Reader
+    /// reads (the pin's entity query does not list hanging entities).
+    fn entity_join_level(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut mod_api::EntityJoinLevelEvent<'_>,
+    ) -> Flow {
+        support::on_entity_join_level(host, event)
     }
 
     /// A cable was replaced: its cached channel value goes with it (the map used to keep every

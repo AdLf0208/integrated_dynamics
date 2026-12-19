@@ -1,0 +1,16 @@
+{
+  "category": "misc",
+  "group": "integrateddynamics:crystalized_chorus",
+  "key": {
+    "B": "integrateddynamics:crystalized_chorus_block"
+  },
+  "pattern": [
+    "BB",
+    "BB"
+  ],
+  "result": {
+    "count": 4,
+    "id": "integrateddynamics:crystalized_chorus_brick"
+  },
+  "type": "minecraft:crafting_shaped"
+}

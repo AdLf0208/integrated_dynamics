@@ -1,0 +1,11 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "minecraft:stick",
+    "integrateddynamics:menril_berries"
+  ],
+  "result": {
+    "count": 4,
+    "id": "integrateddynamics:menril_torch"
+  }
+}

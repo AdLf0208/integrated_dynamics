@@ -1,7 +1,16 @@
-# Integrated Dynamics → Horizon (slices 1–8)
+# Integrated Dynamics → Horizon (slices 1–35)
 
 A Horizon port of **Integrated Dynamics 1.38.2** (`CyclopsMC/IntegratedDynamics`,
 **MIT**), Minecraft 1.21.1 NeoForge, from the exact ATM10 pack jar.
+
+The sections below describe slices 1–8 in detail; slices 9–35 (the Machine
+Reader aspects, the energy booleans, the menril resource chain, the wood set,
+the crystalized menril and chorus families, the liquid chorus chain, the
+string, list and double typed values, the wall torches, the mechanical
+chorus variants, the Entity Reader, the Block Reader, the Block Reader's
+dimension/biome string aspects, the World Reader's `time`/`totaltime` long
+aspects and its `daytime` integer aspect carried by the network into a
+Variable Store) are recorded in `notes.md` with their in-game evidence.
 
 **Slice 1 is the redstone network:** a **Logic Cable** with a **Redstone Reader**
 and a **Redstone Writer** part. The reader samples the redstone level of the
@@ -55,8 +64,15 @@ the accumulation here is this port's recorded minimum shape. Coal goes in by
 right-click or `/integrateddynamics fuel`, up to the 64-coal slot; its exact
 stored FE reads back in `/integrateddynamics info` like the battery's.
 
+**Slice 31 adds the Entity Reader** (`itemframerotation`): the part is saved in
+the cable's block entity like the Machine Reader, and reads the rotation of the
+item frame hung on its face into the channel (`entities east=itemframerotation:N`,
+0 for no frame), so a writer emits the frame's 0..7 rotation. The Entity
+Reader's list/object/itemstack aspects need the typed-value layer and are not
+ported.
+
 What is not here: the logic programmer, materializer, proxy, delay, every other
-typed value (string, list, double, NBT, operators), the other part families,
+typed value (NBT, operators), the other part families,
 the remaining machines, the menril resource chain beyond the crystallized chunk the
 cable recipe needs, screens, energy consumption and the multipart cable
 renderer. See `notes.md` for the slice boundary and the gaps.
@@ -67,7 +83,7 @@ One flat `.hmod` (Horizon mod API 0.2), content and code together:
 
 ```text
 integrateddynamics.hmod
-  horizon-mod.toml   the manifest and the only identity (0.2.8)
+  horizon-mod.toml   the manifest and the only identity (0.2.34)
   Cargo.toml         horizon-mod-api from .horizon/sdk/ (fetched, never shipped)
   src/lib.rs         the one #[mod_api::horizon_mod] impl Hooks + the cable's Parts
   src/runtime.rs     the pure cable and World Reader rules
@@ -82,25 +98,29 @@ The pre-migration `.hnmod` and its `mixins/` tree are kept, not shipped, under
 
 ## Building and checking
 
-The package pins Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + horizon-mixins
+The package pins Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0` (game 26.3).
 
+The slice pipeline is **GitHub-hosted** (Tier G primary, branch
+`test/github-actions-integrateddynamics`):
+
 ```sh
-BUILD_LOCAL=1 ports/tools/build-slot.sh run --job sdk-id --port ports/integrateddynamics \
-    --step test -- env -C ports/integrateddynamics CARGO_INCREMENTAL=0 cargo test
-rm -f ports/integrateddynamics/Cargo.lock
-BUILD_LOCAL=1 ports/tools/build-slot.sh run --job sdk-id --port ports/integrateddynamics \
-    --step build -- env -C ports/integrateddynamics CARGO_INCREMENTAL=0 cargo horizon-mod build
-cp ports/integrateddynamics/target/horizon-mod/integrateddynamics.hmod ports/integrateddynamics/
-cargo horizon-mod check ports/integrateddynamics/integrateddynamics.hmod
-cargo horizon-mod fits ports/integrateddynamics/integrateddynamics.hmod --build 0b14f8a
+bash ports/tools/gh-slice.sh prepare integrateddynamics
+bash ports/tools/gh-slice.sh dispatch integrateddynamics
+bash ports/tools/gh-slice.sh await integrateddynamics <run-id>
+bash ports/tools/gh-slice.sh mirror integrateddynamics <run-id>
 ```
 
-The in-game scenario (`tools/e2e.sh`) needs a **launcher-built** game:
+The workflow is also the package duty: it builds the delivered `.hmod` twice
+(byte-identical), runs `cargo horizon-mod check`/`fits` and uploads it as
+`hmod-package-<runid>`; `gh-slice.sh mirror` verifies and deploys it to
+`integrateddynamics.hmod`. The in-game scenario (`tools/e2e.sh`) runs in the
+same hosted workflow, with the inverted `SELFTEST` leg as its counterfactual.
+A licensed local fallback needs a **launcher-built** game:
 `ports/tools/launcher-game.sh build integrateddynamics`, then
-`eval "$(ports/tools/launcher-game.sh env integrateddynamics)"` and run the script
-inside a build slot. The same Nightly without the package (`CONTROL_GAME`) is the
-control leg.
+`eval "$(ports/tools/launcher-game.sh env integrateddynamics)"` and run the
+script; the same Nightly without the package (`CONTROL_GAME`) is the control
+leg.
 
 The jar is evidence at
 `ports/_shared/carry-work/integrateddynamics/integrateddynamics-1.21.1-neoforge-1.38.2.jar`

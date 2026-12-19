@@ -1,0 +1,17 @@
+{
+  "category": "misc",
+  "group": "integrateddynamics:crystalized_chorus",
+  "key": {
+    "C": "integrateddynamics:crystalized_chorus_chunk"
+  },
+  "pattern": [
+    "CCC",
+    "CCC",
+    "CCC"
+  ],
+  "result": {
+    "count": 1,
+    "id": "integrateddynamics:crystalized_chorus_block"
+  },
+  "type": "minecraft:crafting_shaped"
+}

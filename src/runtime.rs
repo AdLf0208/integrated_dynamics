@@ -44,6 +44,15 @@ pub enum Part {
     /// into the channel. Slice 7 stores this part in the cable's saved
     /// compound, not a blockstate value (see the census in `notes.md`).
     MachineReader,
+    /// An Entity Reader: samples an aspect of the entity in the block on its
+    /// face into the channel. Slice 31 stores this part in the cable's saved
+    /// compound like the Machine Reader (the same state census).
+    EntityReader,
+    /// A Block Reader: samples an aspect of the block on its face (its
+    /// position, its light or whether it is air) into the channel. Slice 32
+    /// stores this part in the cable's saved compound like the Machine and
+    /// Entity Readers (the same state census).
+    BlockReader,
 }
 
 impl Part {
@@ -57,6 +66,8 @@ impl Part {
             "inventory_reader" => Some(Part::InventoryReader),
             "fluid_reader" => Some(Part::FluidReader),
             "machine_reader" => Some(Part::MachineReader),
+            "entity_reader" => Some(Part::EntityReader),
+            "block_reader" => Some(Part::BlockReader),
             _ => None,
         }
     }
@@ -71,6 +82,8 @@ impl Part {
             Part::InventoryReader => "inventory_reader",
             Part::FluidReader => "fluid_reader",
             Part::MachineReader => "machine_reader",
+            Part::EntityReader => "entity_reader",
+            Part::BlockReader => "block_reader",
         }
     }
 }
@@ -169,6 +182,24 @@ impl PartSlots {
             .map(|(face, _)| face)
     }
 
+    /// The faces carrying an entity reader, in face order.
+    pub fn entity_reader_faces(&self) -> impl Iterator<Item = usize> {
+        self.0
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| **part == Part::EntityReader)
+            .map(|(face, _)| face)
+    }
+
+    /// The faces carrying a block reader, in face order.
+    pub fn block_reader_faces(&self) -> impl Iterator<Item = usize> {
+        self.0
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| **part == Part::BlockReader)
+            .map(|(face, _)| face)
+    }
+
     /// The faces carrying a world reader, in face order.
     pub fn world_reader_faces(&self) -> impl Iterator<Item = usize> {
         self.0
@@ -179,11 +210,14 @@ impl PartSlots {
     }
 }
 
-/// A World Reader aspect: the part of upstream's `Aspects.Read.World` whose value
-/// fits the network's redstone channel (a boolean as 0/15, the light level as
-/// 0..15). The eight aspects that carry an arbitrary integer, a long, a double, a
-/// string or a list (`raincountdown`, `ticktime`, `daytime`, `tps`, `time`,
-/// `totaltime`, `name`, `players`) need the variable system's typed values.
+/// A World Reader aspect: the part of upstream's `Aspects.Read.World`. Six fit
+/// the network's redstone channel (a boolean as 0/15, the light level as 0..15);
+/// three are typed reads whose exact value the network carries into a touching
+/// Variable Store: two longs (`time`, `totaltime`) and one integer (`daytime`),
+/// whose clamp is also its channel reading. The remaining five aspects that
+/// carry an arbitrary integer, a double, a string or a list (`raincountdown`,
+/// `ticktime`, `tps`, `name`, `players`) need value types the store does not
+/// carry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorldAspect {
     /// `read.integer.world.lightlevel`: the target block's brightest local light.
@@ -198,17 +232,27 @@ pub enum WorldAspect {
     IsDay,
     /// `read.boolean.world.isnight`: the inverse of `Level.isDay`.
     IsNight,
+    /// `read.long.world.time`: the level's day time (`Level.getDayTime`).
+    Time,
+    /// `read.long.world.totaltime`: the level's game time (`Level.getGameTime`).
+    TotalTime,
+    /// `read.integer.world.daytime`: the level's day time modulo the Minecraft
+    /// day, `(int) (world.getDayTime() % MinecraftHelpers.MINECRAFT_DAY)`.
+    DayTime,
 }
 
 impl WorldAspect {
     /// Every aspect this slice carries, in the order `info` lists them.
-    pub const ALL: [WorldAspect; 6] = [
+    pub const ALL: [WorldAspect; 9] = [
         WorldAspect::Light,
         WorldAspect::WeatherClear,
         WorldAspect::WeatherRaining,
         WorldAspect::WeatherThunder,
         WorldAspect::IsDay,
         WorldAspect::IsNight,
+        WorldAspect::Time,
+        WorldAspect::TotalTime,
+        WorldAspect::DayTime,
     ];
 
     /// The aspect a saved aspect name selects; `None` for a name this slice does
@@ -221,6 +265,9 @@ impl WorldAspect {
             "weather_thunder" => Some(WorldAspect::WeatherThunder),
             "isday" => Some(WorldAspect::IsDay),
             "isnight" => Some(WorldAspect::IsNight),
+            "time" => Some(WorldAspect::Time),
+            "totaltime" => Some(WorldAspect::TotalTime),
+            "daytime" => Some(WorldAspect::DayTime),
             _ => None,
         }
     }
@@ -234,6 +281,9 @@ impl WorldAspect {
             WorldAspect::WeatherThunder => "weather_thunder",
             WorldAspect::IsDay => "isday",
             WorldAspect::IsNight => "isnight",
+            WorldAspect::Time => "time",
+            WorldAspect::TotalTime => "totaltime",
+            WorldAspect::DayTime => "daytime",
         }
     }
 }
@@ -251,11 +301,37 @@ pub struct WorldView {
     pub thundering: bool,
     /// Whether it is day (`Level.isDay`: no fixed time and sky darkening below 4).
     pub day: bool,
+    /// The level's day time in ticks (`Level.getDayTime`), counting past the
+    /// day: the `daytime` aspect reads it modulo [`MINECRAFT_DAY`].
+    pub day_time: i64,
+}
+
+/// What a World Reader's long aspects sample from the level: its day time
+/// (`Level.getDayTime`) and its game time (`Level.getGameTime`). The support
+/// module fills it from the level; the rules here stay free of game access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorldLongView {
+    /// The level's day time: 0 is dawn, 6000 noon, 18000 midnight.
+    pub day_time: i64,
+    /// The level's game time: the ticks the level has run in total.
+    pub game_time: i64,
 }
 
 /// A redstone level for a boolean reading: 15 for true, 0 for false, which is
 /// upstream's boolean-to-redstone conversion when a boolean feeds a writer.
 const BOOLEAN_LEVEL: u8 = 15;
+
+/// The Minecraft day in ticks (`MinecraftHelpers.MINECRAFT_DAY`): the modulus
+/// of the `daytime` aspect.
+pub const MINECRAFT_DAY: i64 = 24_000;
+
+/// The integer a World Reader's `daytime` aspect reads: upstream's
+/// `(int) (world.getDayTime() % MinecraftHelpers.MINECRAFT_DAY)`, Java's
+/// remainder (the dividend's sign) cast to `int`.
+#[must_use]
+pub fn world_daytime(day_time: i64) -> i32 {
+    (day_time % MINECRAFT_DAY) as i32
+}
 
 /// The redstone level a World Reader aspect reads from `view`.
 pub fn world_reading(aspect: WorldAspect, view: WorldView) -> u8 {
@@ -269,6 +345,35 @@ pub fn world_reading(aspect: WorldAspect, view: WorldView) -> u8 {
         WorldAspect::WeatherThunder => level(view.thundering),
         WorldAspect::IsDay => level(view.day),
         WorldAspect::IsNight => level(!view.day),
+        // An integer aspect keeps its exact value (`world_integer_reading`);
+        // its clamp is the channel reading, as upstream's integer writer does.
+        WorldAspect::DayTime => world_daytime(view.day_time).clamp(0, 15) as u8,
+        // A long aspect has no redstone level (upstream's writer value aspects
+        // are boolean and integer only): its exact value is `world_long_reading`.
+        WorldAspect::Time | WorldAspect::TotalTime => 0,
+    }
+}
+
+/// The exact long a World Reader aspect reads from `view`: the day time for
+/// `time` or the game time for `totaltime`. `None` for a channel aspect, whose
+/// value is a redstone level.
+#[must_use]
+pub fn world_long_reading(aspect: WorldAspect, view: WorldLongView) -> Option<i64> {
+    match aspect {
+        WorldAspect::Time => Some(view.day_time),
+        WorldAspect::TotalTime => Some(view.game_time),
+        _ => None,
+    }
+}
+
+/// The exact integer a World Reader integer aspect reads from `view`:
+/// `daytime` is the day time modulo the Minecraft day. `None` for a channel
+/// aspect, whose value is a redstone level, or a long aspect.
+#[must_use]
+pub fn world_integer_reading(aspect: WorldAspect, view: WorldView) -> Option<i32> {
+    match aspect {
+        WorldAspect::DayTime => Some(world_daytime(view.day_time)),
+        _ => None,
     }
 }
 
@@ -580,17 +685,27 @@ pub enum MachineAspect {
     /// (the exact quotient is the readout; the channel carries its 0..15
     /// analog clamp).
     FillRatio,
+    /// `read.boolean.fe.applicable`: a storage answers on the part's face
+    /// (15/0; upstream's `isenergy`).
+    Applicable,
+    /// `read.boolean.fe.caninsert`: a simulated 1-FE insert succeeds (15/0).
+    CanInsert,
+    /// `read.boolean.fe.canextract`: a simulated 1-FE extract succeeds (15/0).
+    CanExtract,
 }
 
 impl MachineAspect {
     /// Every aspect this slice carries, in the order `info` lists them.
-    pub const ALL: [MachineAspect; 6] = [
+    pub const ALL: [MachineAspect; 9] = [
         MachineAspect::Amount,
         MachineAspect::Capacity,
         MachineAspect::IsFull,
         MachineAspect::IsEmpty,
         MachineAspect::IsNonEmpty,
         MachineAspect::FillRatio,
+        MachineAspect::Applicable,
+        MachineAspect::CanInsert,
+        MachineAspect::CanExtract,
     ];
 
     /// The aspect a saved aspect name selects; `None` for a name this slice does
@@ -603,6 +718,9 @@ impl MachineAspect {
             "isempty" => Some(MachineAspect::IsEmpty),
             "isnonempty" => Some(MachineAspect::IsNonEmpty),
             "fillratio" => Some(MachineAspect::FillRatio),
+            "applicable" => Some(MachineAspect::Applicable),
+            "caninsert" => Some(MachineAspect::CanInsert),
+            "canextract" => Some(MachineAspect::CanExtract),
             _ => None,
         }
     }
@@ -616,6 +734,9 @@ impl MachineAspect {
             MachineAspect::IsEmpty => "isempty",
             MachineAspect::IsNonEmpty => "isnonempty",
             MachineAspect::FillRatio => "fillratio",
+            MachineAspect::Applicable => "applicable",
+            MachineAspect::CanInsert => "caninsert",
+            MachineAspect::CanExtract => "canextract",
         }
     }
 }
@@ -655,7 +776,30 @@ pub fn machine_reading(aspect: MachineAspect, stored: u32, capacity: u32) -> u64
         MachineAspect::FillRatio => (machine_fill_ratio(stored, capacity) * 15.0)
             .round()
             .clamp(0.0, 15.0) as u64,
+        // The role booleans are not functions of (stored, capacity): the glue
+        // routes them through `energy_role_reading` with handler probes.
+        MachineAspect::Applicable | MachineAspect::CanInsert | MachineAspect::CanExtract => 0,
     }
+}
+
+/// The exact reading of a role boolean aspect from the handler answers the
+/// glue probes: a storage's presence and whether a simulated 1-FE
+/// insert/extract succeeds (upstream's `applicable`/`caninsert`/
+/// `canextract`, Aspects.java:606-625). Non-role aspects answer 0 here and
+/// are never routed through this function.
+pub fn energy_role_reading(
+    aspect: MachineAspect,
+    present: bool,
+    can_insert: bool,
+    can_extract: bool,
+) -> u64 {
+    let on = match aspect {
+        MachineAspect::Applicable => present,
+        MachineAspect::CanInsert => present && can_insert,
+        MachineAspect::CanExtract => present && can_extract,
+        _ => false,
+    };
+    u64::from(u8::from(on) * 15)
 }
 
 /// The redstone level an exact energy reading gives a cable network: the
@@ -665,9 +809,205 @@ pub fn machine_redstone_level(amount: u64) -> u8 {
     amount.min(15) as u8
 }
 
+/// An Entity Reader aspect: the part of upstream's `Aspects.Read.Entity` whose
+/// value fits the network's redstone channel. Upstream registers five aspects on
+/// `PartTypeEntityReader` (`PartTypeEntityReader.java:19-30`): `itemframerotation`
+/// (integer), `entities` and `players` (lists), `entity` (object) and
+/// `itemframecontents` (itemstack). Only the integer can ride the one-integer
+/// channel; the others need the variable system's typed values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntityAspect {
+    /// `read.integer.entity.itemframerotation`: the item frame's rotation
+    /// (0..7, 0 for no frame), `Aspects.java:214-217`.
+    ItemFrameRotation,
+}
+
+impl EntityAspect {
+    /// Every aspect this slice carries, in the order `info` lists them.
+    pub const ALL: [EntityAspect; 1] = [EntityAspect::ItemFrameRotation];
+
+    /// The aspect a saved aspect name selects; `None` for a name this slice does
+    /// not carry (including `none`, a face that never had one chosen).
+    pub fn from_name(name: &str) -> Option<EntityAspect> {
+        match name {
+            "itemframerotation" => Some(EntityAspect::ItemFrameRotation),
+            _ => None,
+        }
+    }
+
+    /// The saved name of this aspect (the cable's `aspect_<face>` value).
+    pub fn name(self) -> &'static str {
+        match self {
+            EntityAspect::ItemFrameRotation => "itemframerotation",
+        }
+    }
+}
+
+/// The exact reading an Entity Reader aspect takes from the entity in the block
+/// on its face: upstream's `PROP_GET_ITEMFRAME` reads `itemFrame.getRotation()`
+/// (0..7) and 0 for no frame (`Aspects.java:214-217`).
+#[must_use]
+pub fn entity_reading(aspect: EntityAspect, rotation: u8) -> u64 {
+    match aspect {
+        EntityAspect::ItemFrameRotation => u64::from(rotation),
+    }
+}
+
+/// The redstone level an exact entity reading gives a cable network: the value
+/// clamped to 0..15 (a frame's rotation is 0..7, so the clamp never bites in
+/// practice; it is the channel's standing rule).
+pub fn entity_redstone_level(amount: u64) -> u8 {
+    amount.min(15) as u8
+}
+
+/// A Block Reader aspect: the part of upstream's `Aspects.Read.Block` this port
+/// carries. The block's position and the light there are integers and the
+/// block-presence boolean becomes 15/0, all of which fit the network's redstone
+/// channel; `dimension` and `biome` read strings, carried as typed values
+/// ([`block_text_reading`]) with no redstone level; the block object and its NBT
+/// are object/NBT values, which need the variable system's typed values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockAspect {
+    /// `read.integer.block.posx`: the target block's x coordinate.
+    PosX,
+    /// `read.integer.block.posy`: the target block's y coordinate.
+    PosY,
+    /// `read.integer.block.posz`: the target block's z coordinate.
+    PosZ,
+    /// `read.integer.block.light`: the target block's brightest local light.
+    Light,
+    /// `read.boolean.block.block`: the target block is not air.
+    Block,
+    /// `read.string.block.dimension`: the level's dimension id
+    /// (`world.dimension().location().toString()`).
+    Dimension,
+    /// `read.string.block.biome`: the biome key at the target.
+    Biome,
+}
+
+impl BlockAspect {
+    /// Every aspect this slice carries, in the order `info` lists them.
+    pub const ALL: [BlockAspect; 7] = [
+        BlockAspect::PosX,
+        BlockAspect::PosY,
+        BlockAspect::PosZ,
+        BlockAspect::Light,
+        BlockAspect::Block,
+        BlockAspect::Dimension,
+        BlockAspect::Biome,
+    ];
+
+    /// The aspect a saved aspect name selects; `None` for a name this slice does
+    /// not carry (including `none`, a face that never had one chosen).
+    pub fn from_name(name: &str) -> Option<BlockAspect> {
+        match name {
+            "posx" => Some(BlockAspect::PosX),
+            "posy" => Some(BlockAspect::PosY),
+            "posz" => Some(BlockAspect::PosZ),
+            "light" => Some(BlockAspect::Light),
+            "block" => Some(BlockAspect::Block),
+            "dimension" => Some(BlockAspect::Dimension),
+            "biome" => Some(BlockAspect::Biome),
+            _ => None,
+        }
+    }
+
+    /// The saved name of this aspect (the cable's `aspect_<face>` value).
+    pub fn name(self) -> &'static str {
+        match self {
+            BlockAspect::PosX => "posx",
+            BlockAspect::PosY => "posy",
+            BlockAspect::PosZ => "posz",
+            BlockAspect::Light => "light",
+            BlockAspect::Block => "block",
+            BlockAspect::Dimension => "dimension",
+            BlockAspect::Biome => "biome",
+        }
+    }
+}
+
+/// What a Block Reader samples from the block on its face: the target's
+/// position, its brightest local light and whether it is not air. The support
+/// module fills it from the level; the rules here stay free of game access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockView {
+    /// The target block's position (upstream's `PartTarget.getTarget().getPos()`).
+    pub pos: Pos,
+    /// The brightest local light at the target, 0 to 15
+    /// (`Level.getMaxLocalRawBrightness`).
+    pub light: u8,
+    /// Whether the target block is not `minecraft:air` (upstream's
+    /// `getBlock() != Blocks.AIR`).
+    pub non_air: bool,
+}
+
+/// What a Block Reader's string aspects sample: the level's dimension id and the
+/// biome key at the target position. The support module fills it from the level;
+/// the rules here stay free of game access. (Unlike [`BlockView`] this is not
+/// `Copy`: the two readings are text.)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockTextView {
+    /// The level's dimension id, `minecraft:the_end`
+    /// (`world.dimension().location().toString()`).
+    pub dimension: String,
+    /// The biome key at the target (`Level.getBiome(pos)`), `None` when the level
+    /// has no biome there (an unloaded position).
+    pub biome: Option<String>,
+}
+
+/// The exact integer a Block Reader aspect reads from `view`: upstream's
+/// `BlockPos::getX`/`getY`/`getZ`, `getMaxLocalRawBrightness`, and the block
+/// boolean as 15/0. A string aspect has no integer reading: it reads 0 here
+/// (upstream has no string-to-redstone conversion) and its text is
+/// [`block_text_reading`]. The channel clamps it to 0..15; `info` reports it
+/// exact.
+#[must_use]
+pub fn block_reading(aspect: BlockAspect, view: BlockView) -> i64 {
+    match aspect {
+        BlockAspect::PosX => i64::from(view.pos[0]),
+        BlockAspect::PosY => i64::from(view.pos[1]),
+        BlockAspect::PosZ => i64::from(view.pos[2]),
+        BlockAspect::Light => i64::from(view.light),
+        BlockAspect::Block => {
+            if view.non_air {
+                i64::from(BOOLEAN_LEVEL)
+            } else {
+                0
+            }
+        }
+        // A string aspect has no integer value and no upstream redstone
+        // conversion (the writer's value aspects are boolean and integer only):
+        // its channel contribution is 0 and its text is `block_text_reading`.
+        BlockAspect::Dimension | BlockAspect::Biome => 0,
+    }
+}
+
+/// The exact text a Block Reader string aspect reads from `view`: the level's
+/// dimension id or the biome key at the target (the empty string when the level
+/// has no biome there). `None` for a channel aspect, whose value is an integer.
+#[must_use]
+pub fn block_text_reading(aspect: BlockAspect, view: &BlockTextView) -> Option<&str> {
+    match aspect {
+        BlockAspect::Dimension => Some(view.dimension.as_str()),
+        BlockAspect::Biome => Some(view.biome.as_deref().unwrap_or_default()),
+        _ => None,
+    }
+}
+
+/// The redstone level an exact Block Reader reading gives a cable network: the
+/// value clamped to 0..15 (a coordinate far outside it clamps, the light is
+/// already 0..15, and the boolean is 15/0).
+pub fn block_redstone_level(exact: i64) -> u8 {
+    exact.clamp(0, 15) as u8
+}
+
 /// The crystalized menril block's id (upstream
 /// `BlockCrystalizedMenrilBlockConfig`, strength 1.5, snow sound).
 pub const CRYSTALIZED_MENRIL_BLOCK_ID: &str = "integrateddynamics:crystalized_menril_block";
+
+/// The crystalized menril chunk id (the mechanical menril squeeze's
+/// guaranteed output, `mechanical_squeezer/base/menril_resin_logs.json`).
+pub const CRYSTALIZED_MENRIL_CHUNK_ID: &str = "integrateddynamics:crystalized_menril_chunk";
 
 /// Crystalized menril chunks in one crystalized menril block: upstream's
 /// crafting cycle (9 chunks shaped into the block; the block shapelessly
@@ -705,6 +1045,1041 @@ pub const GENERATOR_CAPACITY: i32 = GENERATOR_FE_PER_TICK * COAL_BURN_TICKS;
 /// The Coal Generator fuel slot's stack cap: upstream's one-slot inventory
 /// (`INVENTORY_SIZE = 1`) at the vanilla stack size of 64.
 pub const GENERATOR_FUEL_MAX: i32 = 64;
+
+/// The Squeezer tank's capacity in millibuckets: upstream's
+/// `SingleUseTank(FluidHelpers.BUCKET_VOLUME)` (BlockEntitySqueezer:74).
+pub const SQUEEZER_TANK_CAPACITY_MB: u32 = 1000;
+
+/// Menril resin yielded by one menril log in the squeezer
+/// (`recipe/squeezer/base/menril_resin_logs.json`: 1000 mB per log).
+pub const RESIN_PER_MENRIL_LOG_MB: u32 = 1000;
+
+/// The menril resin fluid id (`RegistryEntries.FLUID_MENRIL_RESIN`).
+pub const MENRIL_RESIN_ID: &str = "integrateddynamics:menril_resin";
+
+/// The menril log item id: the base Squeezer's menril resin input.
+pub const MENRIL_LOG_ID: &str = "integrateddynamics:menril_log";
+
+/// The liquid chorus fluid id (`RegistryEntries.FLUID_LIQUID_CHORUS`).
+pub const LIQUID_CHORUS_ID: &str = "integrateddynamics:liquid_chorus";
+
+/// Popped chorus fruit item id (`recipe/squeezer/base/liquid_chorus.json`).
+pub const POPPED_CHORUS_FRUIT_ID: &str = "minecraft:popped_chorus_fruit";
+
+/// Proto chorus item id (`recipe/squeezer/base/liquid_chorus_proto.json`).
+pub const PROTO_CHORUS_ID: &str = "integrateddynamics:proto_chorus";
+
+/// Liquid chorus bucket item id carried beside the fluid declaration.
+pub const BUCKET_LIQUID_CHORUS_ID: &str = "integrateddynamics:bucket_liquid_chorus";
+
+/// Liquid chorus yielded by one popped chorus fruit or one proto chorus
+/// (`recipe/squeezer/base/liquid_chorus*.json`: 125 mB).
+pub const CHORUS_MB_PER_SQUEEZE: u32 = 125;
+
+/// Liquid chorus one crystalized chorus block consumes
+/// (`recipe/drying_basin/base/crystalized_chorus_block.json`: 1000 mB).
+pub const CHORUS_MB_PER_CRYSTALIZED_BLOCK: u32 = 1000;
+
+/// Ticks the chorus drying recipe takes (the same recipe's `duration: 300`).
+pub const CRYSTALIZED_CHORUS_DRY_TICKS: u32 = 300;
+
+/// The menril sapling block id (upstream `BlockMenrilSaplingConfig`).
+pub const MENRIL_SAPLING_ID: &str = "integrateddynamics:menril_sapling";
+
+/// The menril leaves block id (upstream `BlockMenrilLeavesConfig`).
+pub const MENRIL_LEAVES_ID: &str = "integrateddynamics:menril_leaves";
+
+/// The menril tree's base trunk height at its minimum
+/// (`tree_menril.json` `base_height: 5`; the placer draws base + two
+/// 0..=2 randoms, and only the minimum is carried - recorded deviation).
+pub const MENRIL_TREE_BASE_HEIGHT: i32 = 5;
+
+/// The menril tree's wider-trunk height (`tree_menril.json`
+/// `trunk_height_wider: 3`).
+pub const MENRIL_TREE_WIDER_HEIGHT: i32 = 3;
+
+/// Logs in one minimum menril tree: 8 centre (5 base + 3 wider), the
+/// 4-cell stump cross, and 4 arms on each of the 3 wider levels.
+pub const MENRIL_TREE_LOG_COUNT: usize = 24;
+
+/// Leaves in one minimum menril tree: foliage rows of radius
+/// 1/2/2/2/2/1 (corners skipped at every radius, centre excluded, log
+/// cells excluded): two plus-shaped rows of 4, one full row of 20, and
+/// three wider rows of 16 (their arm cells are logs).
+pub const MENRIL_TREE_LEAF_COUNT: usize = 76;
+
+/// The menril wood-set block ids landed in slice 10 (jar blockstates and
+/// lang: planks, its stairs and slab, door, fence and fence gate, the
+/// stripped and filled log variants, both wood variants, and the two
+/// floor torches), plus the two wall torches landed in slice 27 with the
+/// pin's standing/wall pair.
+pub const MENRIL_WOODSET_BLOCKS: &[&str] = &[
+    "integrateddynamics:menril_planks",
+    "integrateddynamics:menril_planks_stairs",
+    "integrateddynamics:menril_slab",
+    "integrateddynamics:menril_door",
+    "integrateddynamics:menril_fence",
+    "integrateddynamics:menril_fence_gate",
+    "integrateddynamics:menril_log_stripped",
+    "integrateddynamics:menril_wood",
+    "integrateddynamics:menril_wood_stripped",
+    "integrateddynamics:menril_log_filled",
+    "integrateddynamics:menril_torch",
+    "integrateddynamics:menril_torch_stone",
+    "integrateddynamics:menril_torch_wall",
+    "integrateddynamics:menril_torch_stone_wall",
+];
+
+/// The menril berries item id (upstream `ItemMenrilBerriesConfig`; the jar
+/// carries no berry-bush block, so the item is the whole surface).
+pub const MENRIL_BERRIES_ID: &str = "integrateddynamics:menril_berries";
+
+/// Whether `block_id` is a landed menril wood-set block; anything else -
+/// an invented id - is refused by name.
+pub fn menril_woodset_block(block_id: &str) -> Option<&'static str> {
+    MENRIL_WOODSET_BLOCKS
+        .iter()
+        .copied()
+        .find(|id| *id == block_id)
+}
+
+/// The light level a landed menril torch block declares: the vanilla
+/// torch level on the `minecraft:torch`/`minecraft:wall_torch` template
+/// routes.
+pub fn menril_torch_light(block_id: &str) -> Option<u8> {
+    match block_id {
+        "integrateddynamics:menril_torch"
+        | "integrateddynamics:menril_torch_stone"
+        | "integrateddynamics:menril_torch_wall"
+        | "integrateddynamics:menril_torch_stone_wall" => Some(14),
+        _ => None,
+    }
+}
+
+/// The crystalized menril variant block ids landed in slice 22 (jar
+/// blockstates, models, loot tables, recipes and lang): the block's slab and
+/// stairs, and the brick's block, slab and stairs. The parent
+/// `crystalized_menril_block` was carried in slice 14 and is not a variant;
+/// the jar's `crystalized_chorus_*` family has its own table
+/// ([`CRYSTALIZED_CHORUS_VARIANTS`]).
+pub const CRYSTALIZED_MENRIL_VARIANTS: &[&str] = &[
+    "integrateddynamics:crystalized_menril_block_slab",
+    "integrateddynamics:crystalized_menril_block_stairs",
+    "integrateddynamics:crystalized_menril_brick",
+    "integrateddynamics:crystalized_menril_brick_slab",
+    "integrateddynamics:crystalized_menril_brick_stairs",
+];
+
+/// Whether `block_id` is a landed crystalized menril variant block; the
+/// parent block, every chorus family id and anything else are refused.
+pub fn crystalized_menril_variant(block_id: &str) -> Option<&'static str> {
+    CRYSTALIZED_MENRIL_VARIANTS
+        .iter()
+        .copied()
+        .find(|id| *id == block_id)
+}
+
+/// The crystalized chorus block id (slice 23 block, slice 24 drying output).
+pub const CRYSTALIZED_CHORUS_BLOCK_ID: &str = "integrateddynamics:crystalized_chorus_block";
+
+/// The crystalized chorus chunk id (the mechanical chorus squeeze's
+/// guaranteed output, `mechanical_squeezer/base/liquid_chorus*.json`).
+pub const CRYSTALIZED_CHORUS_CHUNK_ID: &str = "integrateddynamics:crystalized_chorus_chunk";
+
+/// The crystalized chorus variant block ids landed in slice 23 (jar
+/// blockstates, models, loot tables, recipes and lang): the block and its
+/// slab and stairs, and the brick and its slab and stairs. Unlike the menril
+/// family, the jar ships no separate parent for this family, so all six ids
+/// are carried together.
+pub const CRYSTALIZED_CHORUS_VARIANTS: &[&str] = &[
+    "integrateddynamics:crystalized_chorus_block",
+    "integrateddynamics:crystalized_chorus_block_slab",
+    "integrateddynamics:crystalized_chorus_block_stairs",
+    "integrateddynamics:crystalized_chorus_brick",
+    "integrateddynamics:crystalized_chorus_brick_slab",
+    "integrateddynamics:crystalized_chorus_brick_stairs",
+];
+
+/// Whether `block_id` is a landed crystalized chorus variant block; anything
+/// else - including every menril family id - is refused.
+pub fn crystalized_chorus_variant(block_id: &str) -> Option<&'static str> {
+    CRYSTALIZED_CHORUS_VARIANTS
+        .iter()
+        .copied()
+        .find(|id| *id == block_id)
+}
+
+/// What one random tick does to a menril sapling (vanilla `SaplingBlock`:
+/// stage 0 advances, stage 1 grows the grower's feature).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaplingRandomTick {
+    /// Advance the stage property to 1.
+    AdvanceStage,
+    /// Grow the menril tree over the sapling.
+    GrowTree,
+    /// Leave the sapling as it is.
+    Hold,
+}
+
+/// The random-tick rule: off soil the sapling holds; on soil stage 0
+/// advances and any later stage grows.
+pub fn sapling_random_tick(stage: u8, can_grow: bool) -> SaplingRandomTick {
+    if !can_grow {
+        SaplingRandomTick::Hold
+    } else if stage == 0 {
+        SaplingRandomTick::AdvanceStage
+    } else {
+        SaplingRandomTick::GrowTree
+    }
+}
+
+/// Whether `block_id` is soil a menril sapling stands on (vanilla sapling
+/// `mayPlaceOn` soils: dirt-family blocks).
+pub fn menril_soil_ok(block_id: &str) -> bool {
+    matches!(
+        block_id,
+        "minecraft:dirt"
+            | "minecraft:grass_block"
+            | "minecraft:coarse_dirt"
+            | "minecraft:rooted_dirt"
+            | "minecraft:podzol"
+            | "minecraft:mycelium"
+            | "minecraft:mud"
+            | "minecraft:moss_block"
+    )
+}
+
+/// Whether a menril sapling at a cell can grow: soil below it, and -
+/// upstream's trunk placer refuses the whole tree otherwise
+/// (`TrunkPlacerMenril:49-54`) - grass-or-dirt under all four stump sides.
+pub fn menril_can_grow(below: &str, stump_sides_are_soil: bool) -> bool {
+    stump_sides_are_soil && menril_soil_ok(below)
+}
+
+/// One minimum menril tree's cells, relative to the sapling's cell:
+/// the trunk/stump logs and the foliage leaves (air-only at growth).
+pub struct MenrilTree {
+    /// Log cells, stump cross first grown over the sapling cell itself.
+    pub logs: Vec<Pos>,
+    /// Leaf cells around the wider trunk's top.
+    pub leaves: Vec<Pos>,
+}
+
+/// The minimum menril tree at `base` (the sapling's cell), following
+/// `TrunkPlacerMenril`/`FoliagePlacerMenril` at `tree_menril.json`'s
+/// minimum parameters: stump and wider crosses, base trunk, then six
+/// foliage rows (radius 1, 2, 2, 2, 2, 1) from the attachment eight
+/// above the base, corners and log cells excluded.
+pub fn menril_tree_at(base: Pos) -> MenrilTree {
+    let [x, y, z] = base;
+    let mut logs = Vec::with_capacity(MENRIL_TREE_LOG_COUNT);
+    for dy in 0..(MENRIL_TREE_BASE_HEIGHT + MENRIL_TREE_WIDER_HEIGHT) {
+        logs.push([x, y + dy, z]);
+    }
+    let cross = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    for dy in std::iter::once(0)
+        .chain(MENRIL_TREE_BASE_HEIGHT..(MENRIL_TREE_BASE_HEIGHT + MENRIL_TREE_WIDER_HEIGHT))
+    {
+        for [dx, dz] in cross {
+            logs.push([x + dx, y + dy, z + dz]);
+        }
+    }
+    let top = MENRIL_TREE_BASE_HEIGHT + MENRIL_TREE_WIDER_HEIGHT;
+    let mut leaves = Vec::with_capacity(MENRIL_TREE_LEAF_COUNT);
+    let rows: [(i32, i32); 6] = [
+        (top, 1),
+        (top - 1, 2),
+        (top - 2, 2),
+        (top - 3, 2),
+        (top - 4, 2),
+        (top - 5, 1),
+    ];
+    for (dy, radius) in rows {
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
+                if dx == 0 && dz == 0 {
+                    continue;
+                }
+                if dx.abs() == radius && dz.abs() == radius {
+                    continue;
+                }
+                let cell = [x + dx, y + dy, z + dz];
+                if logs.contains(&cell) {
+                    continue;
+                }
+                leaves.push(cell);
+            }
+        }
+    }
+    MenrilTree { logs, leaves }
+}
+
+/// A fluid carried by the base Squeezer / Drying Basin chain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProcessFluid {
+    /// An empty tank (`minecraft:empty`).
+    #[default]
+    Empty,
+    /// Menril resin (`integrateddynamics:menril_resin`).
+    MenrilResin,
+    /// Liquid chorus (`integrateddynamics:liquid_chorus`, slice 24).
+    LiquidChorus,
+}
+
+impl ProcessFluid {
+    /// The fluid a saved tank/readout string names; `None` for unknown ids.
+    pub fn from_id(id: &str) -> Option<ProcessFluid> {
+        match id {
+            "minecraft:empty" => Some(ProcessFluid::Empty),
+            MENRIL_RESIN_ID => Some(ProcessFluid::MenrilResin),
+            LIQUID_CHORUS_ID => Some(ProcessFluid::LiquidChorus),
+            _ => None,
+        }
+    }
+
+    /// The saved fluid id (`minecraft:empty` for an empty tank).
+    pub fn id(self) -> &'static str {
+        match self {
+            ProcessFluid::Empty => "minecraft:empty",
+            ProcessFluid::MenrilResin => MENRIL_RESIN_ID,
+            ProcessFluid::LiquidChorus => LIQUID_CHORUS_ID,
+        }
+    }
+}
+
+/// One base Squeezer recipe: input item -> fluid + millibuckets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SqueezeRecipe {
+    /// The fluid the input yields.
+    pub fluid: ProcessFluid,
+    /// The millibuckets yielded.
+    pub amount_mb: u32,
+}
+
+/// The base Squeezer recipe for `item_id`, or `None` when no carried recipe
+/// matches. Menril log yields 1000 mB menril resin; popped chorus fruit and
+/// proto chorus each yield 125 mB liquid chorus (the jar's base squeezer
+/// recipes; the mechanical variants stay menril-only in this slice).
+pub fn squeeze_recipe(item_id: &str) -> Option<SqueezeRecipe> {
+    match item_id {
+        MENRIL_LOG_ID => Some(SqueezeRecipe {
+            fluid: ProcessFluid::MenrilResin,
+            amount_mb: RESIN_PER_MENRIL_LOG_MB,
+        }),
+        POPPED_CHORUS_FRUIT_ID | PROTO_CHORUS_ID => Some(SqueezeRecipe {
+            fluid: ProcessFluid::LiquidChorus,
+            amount_mb: CHORUS_MB_PER_SQUEEZE,
+        }),
+        _ => None,
+    }
+}
+
+/// One base Drying Basin recipe: input fluid + millibuckets over ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DryRecipe {
+    /// The fluid the recipe consumes.
+    pub input: ProcessFluid,
+    /// The millibuckets consumed.
+    pub amount_mb: u32,
+    /// The ticks the recipe takes.
+    pub ticks: u32,
+    /// The item one completion yields.
+    pub output_item: &'static str,
+}
+
+/// The base Drying Basin recipe for `fluid`, or `None` when the tank holds no
+/// carried recipe fluid. Menril resin drains 1000 mB over 150 ticks into a
+/// crystalized menril block; liquid chorus drains 1000 mB over 300 ticks
+/// into a crystalized chorus block (the jar's base drying_basin recipes).
+pub fn drying_recipe(fluid: ProcessFluid) -> Option<DryRecipe> {
+    match fluid {
+        ProcessFluid::MenrilResin => Some(DryRecipe {
+            input: ProcessFluid::MenrilResin,
+            amount_mb: RESIN_MB_PER_CRYSTALIZED_BLOCK,
+            ticks: CRYSTALIZED_DRY_TICKS,
+            output_item: CRYSTALIZED_MENRIL_BLOCK_ID,
+        }),
+        ProcessFluid::LiquidChorus => Some(DryRecipe {
+            input: ProcessFluid::LiquidChorus,
+            amount_mb: CHORUS_MB_PER_CRYSTALIZED_BLOCK,
+            ticks: CRYSTALIZED_CHORUS_DRY_TICKS,
+            output_item: CRYSTALIZED_CHORUS_BLOCK_ID,
+        }),
+        ProcessFluid::Empty => None,
+    }
+}
+
+/// How much faster the mechanical machines work than the unpowered base
+/// ones: 150 base ticks are 15 mechanical ones and 300 are 30 (the jar's
+/// mechanical_drying_basin recipes carry `duration: 15` and `30` where the
+/// drying_basin twins carry `150` and `300`).
+pub const MECH_SPEED_FACTOR: u32 = 10;
+
+/// The mechanical Drying Basin recipe for `fluid`: the base recipe at the
+/// mechanical tenfold speed, so menril resin dries in 15 powered ticks and
+/// liquid chorus in 30 (`mechanical_drying_basin/base/*.json`).
+pub fn mech_drying_recipe(fluid: ProcessFluid) -> Option<DryRecipe> {
+    drying_recipe(fluid).map(|recipe| DryRecipe {
+        ticks: recipe.ticks / MECH_SPEED_FACTOR,
+        ..recipe
+    })
+}
+
+/// The item a Mechanical Squeezer works: the identity of its input slot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SqueezeInput {
+    /// A menril log (`integrateddynamics:menril_log`).
+    #[default]
+    MenrilLog,
+    /// A popped chorus fruit (`minecraft:popped_chorus_fruit`).
+    PoppedChorusFruit,
+    /// A proto chorus (`integrateddynamics:proto_chorus`).
+    ProtoChorus,
+}
+
+impl SqueezeInput {
+    /// The item an id names, or `None` when the Mechanical Squeezer has no
+    /// recipe for it.
+    pub fn from_id(id: &str) -> Option<SqueezeInput> {
+        match id {
+            MENRIL_LOG_ID => Some(SqueezeInput::MenrilLog),
+            POPPED_CHORUS_FRUIT_ID => Some(SqueezeInput::PoppedChorusFruit),
+            PROTO_CHORUS_ID => Some(SqueezeInput::ProtoChorus),
+            _ => None,
+        }
+    }
+
+    /// The item's id.
+    pub fn id(self) -> &'static str {
+        match self {
+            SqueezeInput::MenrilLog => MENRIL_LOG_ID,
+            SqueezeInput::PoppedChorusFruit => POPPED_CHORUS_FRUIT_ID,
+            SqueezeInput::ProtoChorus => PROTO_CHORUS_ID,
+        }
+    }
+
+    /// The jar's mechanical squeezer recipe for this item.
+    pub fn recipe(self) -> MechSqueezeRecipe {
+        match self {
+            SqueezeInput::MenrilLog => MechSqueezeRecipe {
+                fluid: ProcessFluid::MenrilResin,
+                amount_mb: RESIN_PER_MENRIL_LOG_MB,
+                chunks_item: ChunkItem::CrystalizedMenrilChunk,
+                guaranteed_chunks: GUARANTEED_CHUNKS_PER_MECH_SQUEEZE,
+                ticks: MECH_SQUEEZE_TICKS,
+            },
+            SqueezeInput::PoppedChorusFruit => MechSqueezeRecipe {
+                fluid: ProcessFluid::LiquidChorus,
+                amount_mb: CHORUS_MB_PER_SQUEEZE,
+                chunks_item: ChunkItem::CrystalizedChorusChunk,
+                guaranteed_chunks: 2,
+                ticks: MECH_SQUEEZE_TICKS,
+            },
+            // The proto recipe ships two 50%-chance chunks only; chance
+            // outputs are not carried, so nothing is guaranteed.
+            SqueezeInput::ProtoChorus => MechSqueezeRecipe {
+                fluid: ProcessFluid::LiquidChorus,
+                amount_mb: CHORUS_MB_PER_SQUEEZE,
+                chunks_item: ChunkItem::CrystalizedChorusChunk,
+                guaranteed_chunks: 0,
+                ticks: MECH_SQUEEZE_TICKS,
+            },
+        }
+    }
+}
+
+/// The guaranteed output item of a mechanical squeeze.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChunkItem {
+    /// `integrateddynamics:crystalized_menril_chunk`.
+    #[default]
+    CrystalizedMenrilChunk,
+    /// `integrateddynamics:crystalized_chorus_chunk`.
+    CrystalizedChorusChunk,
+}
+
+impl ChunkItem {
+    /// The chunk item an id names, or `None` for another id.
+    pub fn from_id(id: &str) -> Option<ChunkItem> {
+        match id {
+            CRYSTALIZED_MENRIL_CHUNK_ID => Some(ChunkItem::CrystalizedMenrilChunk),
+            CRYSTALIZED_CHORUS_CHUNK_ID => Some(ChunkItem::CrystalizedChorusChunk),
+            _ => None,
+        }
+    }
+
+    /// The chunk item's id.
+    pub fn id(self) -> &'static str {
+        match self {
+            ChunkItem::CrystalizedMenrilChunk => CRYSTALIZED_MENRIL_CHUNK_ID,
+            ChunkItem::CrystalizedChorusChunk => CRYSTALIZED_CHORUS_CHUNK_ID,
+        }
+    }
+}
+
+/// One mechanical Squeezer recipe: the fluid it yields, the guaranteed
+/// chunks, and how many powered ticks it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MechSqueezeRecipe {
+    /// The fluid the input yields.
+    pub fluid: ProcessFluid,
+    /// The millibuckets yielded.
+    pub amount_mb: u32,
+    /// The guaranteed output chunk item.
+    pub chunks_item: ChunkItem,
+    /// How many chunks are guaranteed (the 50%-chance ones are not carried).
+    pub guaranteed_chunks: u32,
+    /// The powered ticks the recipe takes.
+    pub ticks: u32,
+}
+
+/// The known crystalized block id `item_id` names, if it is one of the two
+/// carried drying outputs.
+pub fn crystalized_output_item(item_id: &str) -> Option<&'static str> {
+    match item_id {
+        CRYSTALIZED_MENRIL_BLOCK_ID => Some(CRYSTALIZED_MENRIL_BLOCK_ID),
+        CRYSTALIZED_CHORUS_BLOCK_ID => Some(CRYSTALIZED_CHORUS_BLOCK_ID),
+        _ => None,
+    }
+}
+
+/// The fluid whose drying recipe yields `output_item` (recovers the tank's
+/// fluid identity in a drained basin whose saved fluid is empty).
+fn dried_fluid(output_item: Option<&'static str>) -> Option<ProcessFluid> {
+    match output_item {
+        Some(CRYSTALIZED_MENRIL_BLOCK_ID) => Some(ProcessFluid::MenrilResin),
+        Some(CRYSTALIZED_CHORUS_BLOCK_ID) => Some(ProcessFluid::LiquidChorus),
+        _ => None,
+    }
+}
+
+/// One Squeezer's saved tank state: its fluid identity and amount. Upstream
+/// fills it only from an empty tank (its ticker squeezes only then) and
+/// pushes it to neighbours; this slice carries the fill (no push, recorded),
+/// stored under the pin tank's `fluids` list by the glue.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SqueezerTank {
+    fluid: ProcessFluid,
+    amount_mb: u32,
+}
+
+impl SqueezerTank {
+    /// A tank restored from its saved menril-resin amount (a positive amount
+    /// is menril resin, zero is empty), clamped to the declared range.
+    pub fn load(resin_mb: i32) -> SqueezerTank {
+        let amount = resin_mb.clamp(0, SQUEEZER_TANK_CAPACITY_MB as i32) as u32;
+        SqueezerTank {
+            fluid: if amount > 0 {
+                ProcessFluid::MenrilResin
+            } else {
+                ProcessFluid::Empty
+            },
+            amount_mb: amount,
+        }
+    }
+
+    /// A tank restored from its saved fluid identity and amount, clamped to
+    /// the declared range. A positive amount keeps the saved fluid identity;
+    /// a zero amount is an empty tank.
+    pub fn load_fluid(fluid: ProcessFluid, amount_mb: i32) -> SqueezerTank {
+        let amount = amount_mb.clamp(0, SQUEEZER_TANK_CAPACITY_MB as i32) as u32;
+        SqueezerTank {
+            fluid: if amount > 0 {
+                fluid
+            } else {
+                ProcessFluid::Empty
+            },
+            amount_mb: amount,
+        }
+    }
+
+    /// The fluid identity in the tank.
+    pub fn fluid(&self) -> ProcessFluid {
+        self.fluid
+    }
+
+    /// The fluid in the tank, in millibuckets.
+    pub fn amount_mb(&self) -> u32 {
+        self.amount_mb
+    }
+
+    /// The resin amount in the tank (the slice-15 name; same amount).
+    pub fn resin_mb(&self) -> u32 {
+        self.amount_mb
+    }
+
+    /// Squeeze one menril log into the tank: fills it with one log's resin
+    /// yield when (and only when) it is empty, returning whether it did.
+    pub fn squeeze_one_log(&mut self) -> bool {
+        self.squeeze_item(MENRIL_LOG_ID)
+    }
+
+    /// Squeeze `item_id` into the tank when it is empty: fills it with the
+    /// carried recipe's fluid and yield, returning whether it did. A nonempty
+    /// tank and an item with no carried squeezer recipe leave it unchanged.
+    pub fn squeeze_item(&mut self, item_id: &str) -> bool {
+        if self.amount_mb > 0 {
+            return false;
+        }
+        let Some(recipe) = squeeze_recipe(item_id) else {
+            return false;
+        };
+        self.fluid = recipe.fluid;
+        self.amount_mb = recipe.amount_mb.min(SQUEEZER_TANK_CAPACITY_MB);
+        true
+    }
+}
+
+/// The Drying Basin tank's capacity in millibuckets: upstream's
+/// `SingleUseTank(FluidHelpers.BUCKET_VOLUME)` (BlockEntityDryingBasin:74).
+pub const DRYING_BASIN_TANK_CAPACITY_MB: u32 = 1000;
+
+/// Resin one crystalized menril block consumes
+/// (`recipe/drying_basin/base/crystalized_menril_block.json`: 1000 mB).
+pub const RESIN_MB_PER_CRYSTALIZED_BLOCK: u32 = 1000;
+
+/// Ticks one drying cycle takes (the same recipe's `duration: 150`).
+pub const CRYSTALIZED_DRY_TICKS: u32 = 150;
+
+/// One Drying Basin's saved state: its fluid identity and tank amount, the
+/// drying progress, and the crystalized block waiting in its output slot.
+/// Upstream's ticker advances progress only while a recipe matches (full
+/// tank, empty output slot here, the recipe's only form) and drains the
+/// fluid into the output at completion; an unmatched tick resets progress.
+/// The glue stores it beside the pin tank's `fluids` list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DryingBasin {
+    fluid: ProcessFluid,
+    amount_mb: u32,
+    progress: u32,
+    output_item: Option<&'static str>,
+}
+
+impl DryingBasin {
+    /// The slice-15 constructor: menril resin amount, progress and output
+    /// count (0 or 1), each clamped to its range.
+    pub fn load(resin_mb: i32, progress: i32, output: i32) -> DryingBasin {
+        let amount = resin_mb.clamp(0, DRYING_BASIN_TANK_CAPACITY_MB as i32) as u32;
+        DryingBasin {
+            fluid: if amount > 0 {
+                ProcessFluid::MenrilResin
+            } else {
+                ProcessFluid::Empty
+            },
+            amount_mb: amount,
+            progress: progress.clamp(0, CRYSTALIZED_DRY_TICKS as i32) as u32,
+            output_item: (output > 0).then_some(CRYSTALIZED_MENRIL_BLOCK_ID),
+        }
+    }
+
+    /// A basin restored from its saved fluid identity and amount, progress
+    /// and output item. Progress clamps to the matched recipe's duration; the
+    /// output clamps to a known crystalized block. A drained tank whose
+    /// output still names a recipe's item recovers that recipe's fluid.
+    pub fn load_fluid(
+        fluid: ProcessFluid,
+        amount_mb: i32,
+        progress: i32,
+        output_item: Option<&str>,
+    ) -> DryingBasin {
+        let amount = amount_mb.clamp(0, DRYING_BASIN_TANK_CAPACITY_MB as i32) as u32;
+        let output = output_item.and_then(crystalized_output_item);
+        let fluid = if amount > 0 {
+            fluid
+        } else {
+            dried_fluid(output).unwrap_or(ProcessFluid::Empty)
+        };
+        let max_ticks = drying_recipe(fluid)
+            .map(|recipe| recipe.ticks)
+            .unwrap_or(CRYSTALIZED_DRY_TICKS);
+        DryingBasin {
+            fluid,
+            amount_mb: amount,
+            progress: progress.clamp(0, max_ticks as i32) as u32,
+            output_item: output,
+        }
+    }
+
+    /// The fluid identity in the tank.
+    pub fn fluid(&self) -> ProcessFluid {
+        self.fluid
+    }
+
+    /// The fluid in the tank, in millibuckets.
+    pub fn amount_mb(&self) -> u32 {
+        self.amount_mb
+    }
+
+    /// The resin amount in the tank (the slice-15 name; same amount).
+    pub fn resin_mb(&self) -> u32 {
+        self.amount_mb
+    }
+
+    /// The drying progress, in ticks.
+    pub fn progress(&self) -> u32 {
+        self.progress
+    }
+
+    /// Crystalized blocks waiting in the output slot (0 or 1).
+    pub fn output(&self) -> u32 {
+        u32::from(self.output_item.is_some())
+    }
+
+    /// The item waiting in the output slot, when one is there.
+    pub fn output_item(&self) -> Option<&'static str> {
+        self.output_item
+    }
+
+    /// Pour one bucket of resin into the empty tank (the slice-15 path).
+    pub fn fill_resin(&mut self) -> bool {
+        self.fill_fluid(ProcessFluid::MenrilResin)
+    }
+
+    /// Pour one recipe fill of `fluid` into the empty tank (the harness fill
+    /// path; upstream fills by bucket/neighbour), returning whether it did.
+    pub fn fill_fluid(&mut self, fluid: ProcessFluid) -> bool {
+        if self.amount_mb > 0 {
+            return false;
+        }
+        let Some(recipe) = drying_recipe(fluid) else {
+            return false;
+        };
+        self.fluid = fluid;
+        self.amount_mb = recipe.amount_mb.min(DRYING_BASIN_TANK_CAPACITY_MB);
+        true
+    }
+
+    /// One drying tick, upstream's ticker rule: with a matching full tank and
+    /// an empty output slot, advance progress; at the recipe's duration, drain
+    /// the fluid into one crystalized block. Anything else resets progress.
+    pub fn tick_one(&mut self) {
+        let Some(recipe) = drying_recipe(self.fluid) else {
+            self.progress = 0;
+            return;
+        };
+        if self.output_item.is_some() || self.amount_mb < recipe.amount_mb {
+            self.progress = 0;
+            return;
+        }
+        if self.progress >= recipe.ticks {
+            self.amount_mb -= recipe.amount_mb;
+            self.output_item = Some(recipe.output_item);
+            self.progress = 0;
+        } else {
+            self.progress += 1;
+        }
+    }
+}
+
+/// The mechanical machines' energy buffer capacity in FE (upstream configs:
+/// `BlockMechanicalSqueezerConfig.capacity` / basin twin, both 100000).
+pub const MECH_ENERGY_CAPACITY: i32 = 100_000;
+
+/// Energy per working tick (both configs' `consumptionRate`, 80 FE).
+pub const MECH_ENERGY_PER_TICK: i32 = 80;
+
+/// Working ticks per mechanical squeeze (the menril resin recipe's
+/// `duration: 15`).
+pub const MECH_SQUEEZE_TICKS: u32 = 15;
+
+/// The longest mechanical dry: liquid chorus takes the jar's
+/// `duration: 30` (the base basin's 300 at the mechanical tenfold speed);
+/// menril resin takes 15.
+pub const MECH_MAX_DRY_TICKS: u32 = 30;
+
+/// The mechanical squeezer tank capacity in millibuckets
+/// (`SingleUseTank(BUCKET_VOLUME * 100)`).
+pub const MECH_SQUEEZER_TANK_CAPACITY_MB: u32 = 100_000;
+
+/// Guaranteed crystalized chunks per mechanical squeeze (the recipe's
+/// always-on output; its two 50%-chance chunks are not carried).
+pub const GUARANTEED_CHUNKS_PER_MECH_SQUEEZE: u32 = 2;
+
+/// One Mechanical Squeezer: its internal energy buffer, its tank fluid
+/// identity and amount, squeeze progress, input item and count, and emitted
+/// chunk item and count. Upstream's ticker works only while the buffer can pay
+/// the per-tick rate (progress held, not reset, while unpowered) and finalizes
+/// at the recipe's duration, consuming one input into its fluid and guaranteed
+/// chunks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MechanicalSqueezer {
+    energy: i32,
+    fluid: ProcessFluid,
+    fluid_mb: u32,
+    progress: u32,
+    input_item: SqueezeInput,
+    input: u32,
+    output_item: ChunkItem,
+    output_chunks: u32,
+}
+
+/// One Mechanical Squeezer's saved state: its internal energy buffer, its
+/// tank fluid identity and amount, squeeze progress, input item and count,
+/// and emitted chunk item and count. Upstream's ticker works only while the
+/// buffer can pay the per-tick rate (progress held, not reset, while
+/// unpowered) and finalizes at the recipe's duration, consuming one input into
+/// its fluid and guaranteed chunks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MechanicalSqueezerSaved {
+    /// The FE in the internal buffer.
+    pub energy: i32,
+    /// The tank's fluid identity.
+    pub fluid: ProcessFluid,
+    /// The tank's millibuckets.
+    pub fluid_mb: u32,
+    /// The squeeze progress in working ticks.
+    pub progress: u32,
+    /// The item waiting in the input slot.
+    pub input_item: SqueezeInput,
+    /// How many of that item wait.
+    pub input: u32,
+    /// The chunk item in the output slot.
+    pub output_item: ChunkItem,
+    /// How many chunks sit in the output slot.
+    pub output_chunks: u32,
+}
+
+impl MechanicalSqueezer {
+    /// A machine restored from its saved values, each clamped to its
+    /// declared range (energy to the buffer, fluid to the tank, progress to a
+    /// cycle, input to a vanilla stack, chunks unbounded above 0).
+    pub fn load(saved: MechanicalSqueezerSaved) -> Self {
+        MechanicalSqueezer {
+            energy: saved.energy.clamp(0, MECH_ENERGY_CAPACITY),
+            fluid: saved.fluid,
+            fluid_mb: saved.fluid_mb.min(MECH_SQUEEZER_TANK_CAPACITY_MB),
+            progress: saved.progress.clamp(0, MECH_SQUEEZE_TICKS),
+            input_item: saved.input_item,
+            input: saved.input.min(64),
+            output_item: saved.output_item,
+            output_chunks: saved.output_chunks,
+        }
+    }
+
+    /// The energy in the internal buffer, in FE.
+    pub fn energy(&self) -> i32 {
+        self.energy
+    }
+
+    /// The fluid identity in the tank.
+    pub fn fluid(&self) -> ProcessFluid {
+        self.fluid
+    }
+
+    /// The fluid in the tank, in millibuckets.
+    pub fn fluid_mb(&self) -> u32 {
+        self.fluid_mb
+    }
+
+    /// The squeeze progress, in working ticks.
+    pub fn progress(&self) -> u32 {
+        self.progress
+    }
+
+    /// The item waiting in the input slot.
+    pub fn input_item(&self) -> SqueezeInput {
+        self.input_item
+    }
+
+    /// How many of that item wait in the input slot.
+    pub fn input(&self) -> u32 {
+        self.input
+    }
+
+    /// The chunk item in the output slot.
+    pub fn output_item(&self) -> ChunkItem {
+        self.output_item
+    }
+
+    /// Guaranteed chunks emitted into the output slot so far.
+    pub fn output_chunks(&self) -> u32 {
+        self.output_chunks
+    }
+
+    /// Receive up to `amount` FE into the buffer (upstream's
+    /// `receiveEnergy`: bounded by the room left), returning how much went.
+    pub fn charge(&mut self, amount: i32) -> i32 {
+        let went = amount.min(MECH_ENERGY_CAPACITY - self.energy).max(0);
+        self.energy += went;
+        went
+    }
+
+    /// Put one `item` in the input slot; false when the slot is full or
+    /// already holds another item (one slot, one item type).
+    pub fn insert_input(&mut self, item: SqueezeInput) -> bool {
+        if self.input >= 64 || (self.input > 0 && self.input_item != item) {
+            return false;
+        }
+        self.input_item = item;
+        self.input += 1;
+        true
+    }
+
+    /// One working tick: with an input waiting, a tank that is empty or holds
+    /// the recipe's fluid, room for its fluid and 80 FE to spend, drain the
+    /// rate and advance; at the recipe's duration, consume the input into
+    /// fluid and guaranteed chunks. Without power, room or a matching tank,
+    /// hold.
+    pub fn tick_one(&mut self) {
+        if self.input == 0 {
+            return;
+        }
+        let recipe = self.input_item.recipe();
+        if self.fluid != ProcessFluid::Empty && self.fluid != recipe.fluid {
+            return;
+        }
+        if self.fluid_mb + recipe.amount_mb > MECH_SQUEEZER_TANK_CAPACITY_MB {
+            return;
+        }
+        if self.progress >= recipe.ticks {
+            self.input -= 1;
+            self.fluid = recipe.fluid;
+            self.fluid_mb += recipe.amount_mb;
+            if recipe.guaranteed_chunks > 0 {
+                self.output_item = recipe.chunks_item;
+                self.output_chunks += recipe.guaranteed_chunks;
+            }
+            self.progress = 0;
+            return;
+        }
+        if self.energy < MECH_ENERGY_PER_TICK {
+            return;
+        }
+        self.energy -= MECH_ENERGY_PER_TICK;
+        self.progress += 1;
+    }
+}
+
+/// One Mechanical Drying Basin: its internal energy buffer, its tank fluid
+/// identity and amount, drying progress and output count. The powered twin of
+/// `DryingBasin`: same drain-at-completion rule, at the mechanical tenfold
+/// speed instead of the base durations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MechanicalDryingBasin {
+    energy: i32,
+    fluid: ProcessFluid,
+    fluid_mb: u32,
+    progress: u32,
+    output: u32,
+}
+
+/// One Mechanical Drying Basin's saved state: its internal energy buffer, its
+/// tank fluid identity and amount, drying progress and output count. The
+/// powered twin of `DryingBasin`: same drain-at-completion rule, at the
+/// mechanical tenfold speed instead of the base durations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MechanicalDryingBasinSaved {
+    /// The FE in the internal buffer.
+    pub energy: i32,
+    /// The tank's fluid identity.
+    pub fluid: ProcessFluid,
+    /// The tank's millibuckets.
+    pub fluid_mb: u32,
+    /// The drying progress in working ticks.
+    pub progress: u32,
+    /// Crystalized blocks waiting in the output slot (0 or 1).
+    pub output: u32,
+}
+
+impl MechanicalDryingBasin {
+    /// A basin restored from its saved values, each clamped (energy to the
+    /// buffer, fluid to the tank, progress to the longest cycle, output to
+    /// one).
+    pub fn load(saved: MechanicalDryingBasinSaved) -> Self {
+        MechanicalDryingBasin {
+            energy: saved.energy.clamp(0, MECH_ENERGY_CAPACITY),
+            fluid: saved.fluid,
+            fluid_mb: saved.fluid_mb.min(DRYING_BASIN_TANK_CAPACITY_MB),
+            progress: saved.progress.clamp(0, MECH_MAX_DRY_TICKS),
+            output: saved.output.clamp(0, 1),
+        }
+    }
+
+    /// The energy in the internal buffer, in FE.
+    pub fn energy(&self) -> i32 {
+        self.energy
+    }
+
+    /// The fluid identity in the tank.
+    pub fn fluid(&self) -> ProcessFluid {
+        self.fluid
+    }
+
+    /// The fluid in the tank, in millibuckets.
+    pub fn fluid_mb(&self) -> u32 {
+        self.fluid_mb
+    }
+
+    /// The drying progress, in working ticks.
+    pub fn progress(&self) -> u32 {
+        self.progress
+    }
+
+    /// Crystalized blocks waiting in the output slot (0 or 1).
+    pub fn output(&self) -> u32 {
+        self.output
+    }
+
+    /// The item in the output slot, named by the fluid it was dried from
+    /// (the tank keeps its identity after the drain; an old save with no
+    /// identity falls back to the menril block).
+    pub fn output_item(&self) -> Option<&'static str> {
+        if self.output == 0 {
+            return None;
+        }
+        Some(
+            mech_drying_recipe(self.fluid)
+                .map_or(CRYSTALIZED_MENRIL_BLOCK_ID, |recipe| recipe.output_item),
+        )
+    }
+
+    /// Receive up to `amount` FE into the buffer, returning how much went.
+    pub fn charge(&mut self, amount: i32) -> i32 {
+        let went = amount.min(MECH_ENERGY_CAPACITY - self.energy).max(0);
+        self.energy += went;
+        went
+    }
+
+    /// Pour a bucket of `fluid` into the empty tank; false when the tank is
+    /// not empty, an output waits, or the fluid has no mechanical recipe.
+    pub fn fill_fluid(&mut self, fluid: ProcessFluid) -> bool {
+        if self.fluid_mb > 0 || self.output > 0 {
+            return false;
+        }
+        let Some(recipe) = mech_drying_recipe(fluid) else {
+            return false;
+        };
+        self.fluid = fluid;
+        self.fluid_mb = recipe.amount_mb.min(DRYING_BASIN_TANK_CAPACITY_MB);
+        true
+    }
+
+    /// One working tick: with a full tank and an empty output slot, spend the
+    /// rate and advance; at the recipe's duration, drain into one block.
+    /// Unpowered or unmatched ticks hold progress (upstream's sleep).
+    pub fn tick_one(&mut self) {
+        if self.output > 0 {
+            return;
+        }
+        let Some(recipe) = mech_drying_recipe(self.fluid) else {
+            return;
+        };
+        if self.fluid_mb < recipe.amount_mb {
+            return;
+        }
+        if self.progress >= recipe.ticks {
+            self.fluid_mb -= recipe.amount_mb;
+            self.output = 1;
+            self.progress = 0;
+            return;
+        }
+        if self.energy < MECH_ENERGY_PER_TICK {
+            return;
+        }
+        self.energy -= MECH_ENERGY_PER_TICK;
+        self.progress += 1;
+    }
+}
 
 /// One Coal Generator's saved state: the FE in its declared buffer, the coal
 /// waiting in its fuel slot, and the burn progress of the coal currently
@@ -793,13 +2168,15 @@ impl CoalGenerator {
 }
 
 /// One typed value held by a Variable Store: the minimum of upstream's typed
-/// value layer (its integer, boolean and long value types) that this slice
-/// carries. The value itself is stored exact (an integer of 42 stays 42, a long
-/// of 3000000000 stays 3000000000); only the redstone level a cable network
-/// reads from it clamps to 0..15, as upstream's writer conversion does. Every
-/// other value type (string, list, double, NBT, operators, item/fluid stacks)
+/// value layer (its integer, boolean, long, double, string and list value
+/// types) that this slice carries. The value itself is stored exact (an
+/// integer of 42 stays 42, a long of 3000000000 stays 3000000000, a double
+/// keeps its IEEE bits, a string keeps its exact text, a list keeps every
+/// element); only the redstone level a cable network reads from it clamps to
+/// 0..15, as upstream's writer conversion does, and a string, a double or a
+/// list has none. Every other value type (NBT, operators, item/fluid stacks)
 /// stays `blocked(typed-value: value-types)`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TypedValue {
     /// An exact integer value.
     Integer(i64),
@@ -808,6 +2185,18 @@ pub enum TypedValue {
     /// An exact long value: a signed 64-bit integer (upstream's Java `long`,
     /// `Long.parseLong`/`LongTag`), distinct from the integer type above.
     Long(i64),
+    /// An exact double value as its IEEE-754 bits (upstream's
+    /// `ValueTypeDouble`, stored as a `DoubleTag`; the pin's own
+    /// `Tag::Double(u64)` shape). Equality is bit equality.
+    Double(u64),
+    /// An exact string value: any text, kept unchanged (upstream's
+    /// `ValueTypeString`: `StringTag` storage, exact text equality).
+    String(String),
+    /// An exact list value (upstream's `ValueTypeList`): a homogeneous list of
+    /// carried scalar values. Upstream's list carries one element value type
+    /// (`ValueTypeListProxyMaterialized`), so the elements are never mixed, and
+    /// [`TypedValue::parse`] and the store decoder never nest a list inside one.
+    List(Vec<TypedValue>),
 }
 
 impl TypedValue {
@@ -822,38 +2211,151 @@ impl TypedValue {
                 "false" => Some(TypedValue::Boolean(false)),
                 _ => None,
             },
+            // Upstream's parseString accepts any text unchanged (the empty
+            // string is its default value).
+            "string" => Some(TypedValue::String(raw.to_owned())),
+            // Upstream's Double.parseDouble: a Java-style double text,
+            // refused on a parse failure.
+            "double" => double_of(raw),
+            // Upstream's list holds exactly one element value type, entered
+            // here as comma-separated text.
+            "list" => list_of(raw),
             _ => None,
         }
     }
 
-    /// The saved type name of this value (`integer`, `boolean` or `long`).
-    pub fn type_name(self) -> &'static str {
+    /// The saved type name of this value (`integer`, `boolean`, `long`,
+    /// `double`, `string` or `list`).
+    pub fn type_name(&self) -> &'static str {
         match self {
             TypedValue::Integer(_) => "integer",
             TypedValue::Boolean(_) => "boolean",
             TypedValue::Long(_) => "long",
+            TypedValue::Double(_) => "double",
+            TypedValue::String(_) => "string",
+            TypedValue::List(_) => "list",
         }
     }
 
-    /// The exact readout of this value, `integer:42`, `boolean:true` or
-    /// `long:3000000000`: the string the store reports, so a reader can compare
-    /// the stored typed value itself, not only the redstone level it produces.
-    pub fn exact_string(self) -> String {
+    /// The exact readout of this value, `integer:42`, `boolean:true`,
+    /// `long:3000000000`, `double:1.5`, `string:hello` or `list:[1, 2, 3]`:
+    /// the string the store reports, so a reader can compare the stored typed
+    /// value itself, not only the redstone level it produces.
+    pub fn exact_string(&self) -> String {
         match self {
             TypedValue::Integer(value) => format!("integer:{value}"),
             TypedValue::Boolean(value) => format!("boolean:{value}"),
             TypedValue::Long(value) => format!("long:{value}"),
+            TypedValue::Double(bits) => format!("double:{}", f64::from_bits(*bits)),
+            TypedValue::String(value) => format!("string:{value}"),
+            TypedValue::List(elements) => {
+                let elements: Vec<String> =
+                    elements.iter().map(TypedValue::element_string).collect();
+                format!("list:[{}]", elements.join(", "))
+            }
+        }
+    }
+
+    /// The bare rendering of one list element (`42`, `true`, `hello`), without
+    /// its type prefix; a list element (never produced by [`TypedValue::parse`]
+    /// or the store decoder) falls back to its exact readout.
+    fn element_string(&self) -> String {
+        match self {
+            TypedValue::Integer(value) | TypedValue::Long(value) => value.to_string(),
+            TypedValue::Boolean(value) => value.to_string(),
+            TypedValue::Double(bits) => f64::from_bits(*bits).to_string(),
+            TypedValue::String(value) => value.clone(),
+            TypedValue::List(_) => self.exact_string(),
         }
     }
 
     /// The redstone level this value gives a cable network: an integer or long
-    /// clamped to 0..15, a boolean as 15/0 (upstream's boolean-to-redstone rule).
-    pub fn redstone_level(self) -> u8 {
+    /// clamped to 0..15, a boolean as 15/0 (upstream's boolean-to-redstone
+    /// rule), and 0 for a double, a string or a list, which have no redstone
+    /// conversion upstream (the Redstone Writer's value aspects are boolean and
+    /// integer only).
+    pub fn redstone_level(&self) -> u8 {
         match self {
-            TypedValue::Integer(value) | TypedValue::Long(value) => value.clamp(0, 15) as u8,
+            TypedValue::Integer(value) | TypedValue::Long(value) => (*value).clamp(0, 15) as u8,
             TypedValue::Boolean(true) => BOOLEAN_LEVEL,
             TypedValue::Boolean(false) => 0,
+            TypedValue::Double(_) | TypedValue::String(_) | TypedValue::List(_) => 0,
         }
+    }
+}
+
+/// The carried double of `raw` (upstream's `Double.parseDouble`), as its IEEE
+/// bits, or `None` when the text does not parse: Java trims surrounding
+/// whitespace and so does this. Negative zero normalizes to positive zero,
+/// matching the pin's NBT load, which normalizes it when a store reads back
+/// (`horizon-core` `nbt.rs`); Java's `Double.toString` would print `-0.0`.
+fn double_of(raw: &str) -> Option<TypedValue> {
+    let value: f64 = raw.trim().parse().ok()?;
+    // A value that displays as zero is stored as positive zero, so the exact
+    // readout is the same before and after a save/load round trip.
+    let value = if value == 0.0 { 0.0 } else { value };
+    Some(TypedValue::Double(value.to_bits()))
+}
+
+/// The carried list value of comma-separated `raw` (`1,2,3`), or `None` when an
+/// element is empty or does not read as the first element's type: upstream's
+/// list holds exactly one element value type (`ValueTypeListProxyMaterialized`
+/// carries it), so a mixed list is not a value, and the empty text is the empty
+/// list (upstream's default).
+fn list_of(raw: &str) -> Option<TypedValue> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Some(TypedValue::List(Vec::new()));
+    }
+    let parts: Vec<&str> = raw.split(',').map(str::trim).collect();
+    let first = parts[0];
+    let elements: Option<Vec<TypedValue>> = if first.parse::<i64>().is_ok() {
+        parts
+            .iter()
+            .map(|part| part.parse::<i64>().ok().map(TypedValue::Integer))
+            .collect()
+    } else if first == "true" || first == "false" {
+        parts
+            .iter()
+            .map(|part| match *part {
+                "true" => Some(TypedValue::Boolean(true)),
+                "false" => Some(TypedValue::Boolean(false)),
+                _ => None,
+            })
+            .collect()
+    } else if first.is_empty() {
+        None
+    } else {
+        parts
+            .iter()
+            .map(|part| (!part.is_empty()).then(|| TypedValue::String((*part).to_owned())))
+            .collect()
+    };
+    elements.map(TypedValue::List)
+}
+
+/// Apply one of upstream's unary operators to a typed value, preserving its
+/// exact type: `increment`/`decrement` step a number by one
+/// (`Operators.java:216-228`), `not` negates a boolean (`:140-145`).
+/// `None` for a wrong-type input (upstream's `getValue` throws), an
+/// overflowing step (checked here rather than wrapping), or an operator
+/// this slice does not carry.
+pub fn apply_operator(operator: &str, value: &TypedValue) -> Option<TypedValue> {
+    match (operator, value) {
+        ("increment", TypedValue::Integer(v)) => v.checked_add(1).map(TypedValue::Integer),
+        ("decrement", TypedValue::Integer(v)) => v.checked_sub(1).map(TypedValue::Integer),
+        ("increment", TypedValue::Long(v)) => v.checked_add(1).map(TypedValue::Long),
+        ("decrement", TypedValue::Long(v)) => v.checked_sub(1).map(TypedValue::Long),
+        // ValueTypeDouble.increment/decrement are plain `+ 1D` / `- 1D`:
+        // a double saturates to infinity instead of overflowing.
+        ("increment", TypedValue::Double(bits)) => {
+            Some(TypedValue::Double((f64::from_bits(*bits) + 1.0).to_bits()))
+        }
+        ("decrement", TypedValue::Double(bits)) => {
+            Some(TypedValue::Double((f64::from_bits(*bits) - 1.0).to_bits()))
+        }
+        ("not", TypedValue::Boolean(v)) => Some(TypedValue::Boolean(!*v)),
+        _ => None,
     }
 }
 
@@ -996,7 +2498,7 @@ mod tests {
     }
 
     #[test]
-    fn the_six_world_aspects_round_trip_their_names() {
+    fn the_nine_world_aspects_round_trip_their_names() {
         let names: Vec<&str> = WorldAspect::ALL
             .iter()
             .map(|aspect| aspect.name())
@@ -1009,15 +2511,84 @@ mod tests {
                 "weather_raining",
                 "weather_thunder",
                 "isday",
-                "isnight"
+                "isnight",
+                "time",
+                "totaltime",
+                "daytime"
             ]
         );
         for aspect in WorldAspect::ALL {
             assert_eq!(WorldAspect::from_name(aspect.name()), Some(aspect));
         }
-        // The aspects that need the typed value layer do not parse here.
+        // The aspects that need value types the store does not carry do not parse here.
         assert_eq!(WorldAspect::from_name("players"), None);
         assert_eq!(WorldAspect::from_name("none"), None);
+    }
+
+    #[test]
+    fn a_world_long_aspect_keeps_its_exact_value_and_carries_no_redstone_level() {
+        let view = WorldLongView {
+            day_time: 6000,
+            game_time: 1_234_567,
+        };
+        assert_eq!(world_long_reading(WorldAspect::Time, view), Some(6000));
+        assert_eq!(
+            world_long_reading(WorldAspect::TotalTime, view),
+            Some(1_234_567)
+        );
+        // A channel aspect has no long reading.
+        assert_eq!(world_long_reading(WorldAspect::Light, view), None);
+        // A long has no redstone level: upstream's writer value aspects are
+        // boolean and integer only, so the channel contribution is 0 while the
+        // store keeps the exact value.
+        let rainy_night = WorldView {
+            light: 9,
+            raining: true,
+            thundering: false,
+            day: false,
+            day_time: 18_000,
+        };
+        assert_eq!(world_reading(WorldAspect::Time, rainy_night), 0);
+        assert_eq!(world_reading(WorldAspect::TotalTime, rainy_night), 0);
+    }
+
+    #[test]
+    fn an_integer_world_aspect_reads_the_day_time_modulo_the_day() {
+        // Upstream's own game test sets the day time to `1000 + 10 *
+        // MINECRAFT_DAY` and reads 1000 (`GameTestsAspectsReadWorld`): the
+        // aspect is the day time modulo the Minecraft day, not the raw clock.
+        let noon = WorldView {
+            light: 0,
+            raining: false,
+            thundering: false,
+            day: true,
+            day_time: 6000,
+        };
+        let exact = world_integer_reading(WorldAspect::DayTime, noon);
+        assert_eq!(exact, Some(6000));
+        let wrapped = WorldView {
+            day_time: 1000 + 10 * MINECRAFT_DAY,
+            ..noon
+        };
+        let wrapped_exact = world_integer_reading(WorldAspect::DayTime, wrapped);
+        assert_eq!(wrapped_exact, Some(1000));
+        // Java's remainder keeps the dividend's sign; the channel clamps to 0.
+        let negative = WorldView {
+            day_time: -1,
+            ..noon
+        };
+        let negative_exact = world_integer_reading(WorldAspect::DayTime, negative);
+        assert_eq!(negative_exact, Some(-1));
+        assert_eq!(world_reading(WorldAspect::DayTime, negative), 0);
+        // The integer's clamp is the channel reading (1000 -> 15, 5 -> 5).
+        assert_eq!(world_reading(WorldAspect::DayTime, wrapped), 15);
+        let five = WorldView {
+            day_time: 5,
+            ..noon
+        };
+        assert_eq!(world_reading(WorldAspect::DayTime, five), 5);
+        // A long aspect has no integer reading.
+        assert_eq!(world_integer_reading(WorldAspect::Time, noon), None);
     }
 
     #[test]
@@ -1027,6 +2598,7 @@ mod tests {
             raining: true,
             thundering: false,
             day: false,
+            day_time: 18_000,
         };
         assert_eq!(world_reading(WorldAspect::Light, rainy_night), 9);
         assert_eq!(world_reading(WorldAspect::WeatherRaining, rainy_night), 15);
@@ -1040,6 +2612,7 @@ mod tests {
             raining: false,
             thundering: false,
             day: true,
+            day_time: 6000,
         };
         assert_eq!(world_reading(WorldAspect::WeatherClear, clear_day), 15);
         assert_eq!(world_reading(WorldAspect::WeatherRaining, clear_day), 0);
@@ -1053,6 +2626,7 @@ mod tests {
             raining: true,
             thundering: true,
             day: true,
+            day_time: 6000,
         };
         assert_eq!(world_reading(WorldAspect::WeatherThunder, storm), 15);
         // A stored light above 15 (impossible from the level query) still clamps.
@@ -1280,8 +2854,159 @@ mod tests {
         assert_eq!(TypedValue::parse("long", "9223372036854775808"), None);
         assert_eq!(TypedValue::parse("long", "-9223372036854775809"), None);
         assert_eq!(TypedValue::parse("long", "seven"), None);
-        assert_eq!(TypedValue::parse("string", "hello"), None);
-        assert_eq!(TypedValue::parse("list", "1"), None);
+        // `double` is carried since slice 29; `nbt` is a remaining refused family.
+        assert_eq!(TypedValue::parse("nbt", "{a:1}"), None);
+    }
+
+    #[test]
+    fn a_typed_string_keeps_its_exact_value() {
+        // Upstream ValueTypeString: any text parses unchanged, is stored as a
+        // StringTag and compares by its text. A string has no redstone level.
+        let value = TypedValue::parse("string", "hello").expect("a string typed value parses");
+        assert_eq!(value, TypedValue::String("hello".into()));
+        assert_eq!(value.exact_string(), "string:hello");
+        assert_eq!(value.type_name(), "string");
+        // digits are text, not the integer they spell
+        let digits = TypedValue::parse("string", "42").expect("digits parse as a string");
+        assert_eq!(digits, TypedValue::String("42".into()));
+        assert_ne!(digits, TypedValue::Integer(42));
+        assert_eq!(digits.exact_string(), "string:42");
+        // the empty string is a value (upstream's default)
+        let empty = TypedValue::parse("string", "").expect("the empty string parses");
+        assert_eq!(empty.exact_string(), "string:");
+    }
+
+    #[test]
+    fn a_typed_string_reads_as_its_redstone_level() {
+        // Upstream has no string-to-redstone writer aspect, so a string
+        // contributes nothing to the channel.
+        assert_eq!(TypedValue::String("hello".into()).redstone_level(), 0);
+        assert_eq!(TypedValue::String("15".into()).redstone_level(), 0);
+        assert_eq!(TypedValue::String(String::new()).redstone_level(), 0);
+    }
+
+    #[test]
+    fn a_typed_list_keeps_its_exact_elements() {
+        // Upstream ValueTypeList: one element value type per list and no
+        // redstone conversion. The carried subset is a homogeneous list of
+        // carried scalars.
+        let numbers = TypedValue::parse("list", "1,2,3").expect("an integer list parses");
+        assert_eq!(
+            numbers,
+            TypedValue::List(vec![
+                TypedValue::Integer(1),
+                TypedValue::Integer(2),
+                TypedValue::Integer(3)
+            ])
+        );
+        assert_eq!(numbers.exact_string(), "list:[1, 2, 3]");
+        assert_eq!(numbers.type_name(), "list");
+        // A list is not the scalar its first element names.
+        assert_ne!(
+            TypedValue::parse("list", "1"),
+            TypedValue::parse("integer", "1")
+        );
+        // Elements keep their own type and exact text.
+        let text = TypedValue::parse("list", "a,b").expect("a string list parses");
+        assert_eq!(text.exact_string(), "list:[a, b]");
+        let flags = TypedValue::parse("list", "true,false").expect("a boolean list parses");
+        assert_eq!(flags.exact_string(), "list:[true, false]");
+        // The empty list is a value.
+        let empty = TypedValue::parse("list", "").expect("the empty list parses");
+        assert_eq!(empty.exact_string(), "list:[]");
+    }
+
+    #[test]
+    fn a_typed_list_needs_one_element_type() {
+        // Upstream's list has exactly one element value type: a mixed list is
+        // refused, and so is an element that does not read as the first type.
+        assert_eq!(TypedValue::parse("list", "1,two"), None);
+        assert_eq!(TypedValue::parse("list", "1,true"), None);
+        // An empty element is not a value.
+        assert_eq!(TypedValue::parse("list", "1,,3"), None);
+        // `[2]` is not a nested list element: it reads as text, so the list is mixed.
+        assert_eq!(TypedValue::parse("list", "1,[2]"), None);
+    }
+
+    #[test]
+    fn a_typed_list_reads_as_its_redstone_level() {
+        // No list-to-redstone writer aspect upstream: a list contributes 0.
+        let value = TypedValue::parse("list", "1,2,3").expect("a list parses");
+        assert_eq!(value.redstone_level(), 0);
+        // No operator applies to a list yet.
+        assert_eq!(apply_operator("increment", &value), None);
+    }
+
+    #[test]
+    fn a_typed_double_keeps_its_exact_value() {
+        // Upstream ValueTypeDouble: `Double.parseDouble` text, a `DoubleTag`
+        // payload and `Double.toString` display. The port keeps the IEEE bits
+        // (the pin's own `Tag::Double(u64)` shape), so equality is exact.
+        let value = TypedValue::parse("double", "1.5").expect("a double typed value parses");
+        assert_eq!(value, TypedValue::Double(1.5f64.to_bits()));
+        assert_eq!(value.exact_string(), "double:1.5");
+        assert_eq!(value.type_name(), "double");
+        // A double is not the integer that spells the same digits.
+        assert_ne!(
+            TypedValue::parse("double", "2"),
+            TypedValue::parse("integer", "2")
+        );
+        // Rust's f64 Display spells an integral double `2`, Java's `2.0`
+        // (recorded deviation).
+        assert_eq!(
+            TypedValue::parse("double", "2")
+                .expect("an integral double parses")
+                .exact_string(),
+            "double:2"
+        );
+        // Negative and fractional values stay exact.
+        assert_eq!(
+            TypedValue::parse("double", "-2.25")
+                .expect("a negative double parses")
+                .exact_string(),
+            "double:-2.25"
+        );
+        // Negative zero normalizes to zero, as the pin's NBT load does
+        // (recorded deviation from Java's `-0.0` display).
+        assert_eq!(
+            TypedValue::parse("double", "-0.0"),
+            TypedValue::parse("double", "0.0")
+        );
+        // Java accepts NaN; so does this.
+        assert_eq!(
+            TypedValue::parse("double", "NaN")
+                .expect("NaN parses")
+                .exact_string(),
+            "double:NaN"
+        );
+        // Non-numeric text is refused, as Double.parseDouble throws.
+        assert_eq!(TypedValue::parse("double", "one"), None);
+    }
+
+    #[test]
+    fn a_typed_double_carries_no_redstone_level() {
+        // The Redstone Writer has boolean and integer value aspects only
+        // (AspectWriteBuilders.java:263-265), so a double adds nothing to the
+        // channel.
+        for raw in ["1.5", "15", "-2.25", "NaN"] {
+            let value = TypedValue::parse("double", raw).expect("a double parses");
+            assert_eq!(value.redstone_level(), 0, "raw {raw}");
+        }
+    }
+
+    #[test]
+    fn a_double_steps_by_one_under_the_number_operators() {
+        // ValueTypeDouble.increment/decrement (:110-116).
+        let value = TypedValue::parse("double", "1.5").expect("a double parses");
+        assert_eq!(
+            apply_operator("increment", &value),
+            TypedValue::parse("double", "2.5")
+        );
+        assert_eq!(
+            apply_operator("decrement", &value),
+            TypedValue::parse("double", "0.5")
+        );
+        assert_eq!(apply_operator("not", &value), None);
     }
 
     #[test]
@@ -1581,6 +3306,515 @@ mod tests {
     }
 
     #[test]
+    fn a_squeezer_yields_one_bucket_of_resin_per_log_into_an_empty_tank() {
+        // Upstream (BlockEntitySqueezer.java:74, recipe/squeezer/base/
+        // menril_resin_logs.json): the tank holds one bucket (1000 mB) and
+        // one menril log yields exactly 1000 mB of menril resin; the ticker
+        // squeezes only into an empty tank.
+        assert_eq!(SQUEEZER_TANK_CAPACITY_MB, 1000);
+        assert_eq!(RESIN_PER_MENRIL_LOG_MB, 1000);
+        assert_eq!(MENRIL_RESIN_ID, "integrateddynamics:menril_resin");
+        // Restored amounts clamp to the declared ranges.
+        assert_eq!(SqueezerTank::load(-5).resin_mb(), 0);
+        assert_eq!(SqueezerTank::load(1500).resin_mb(), 1000);
+        assert_eq!(SqueezerTank::load(250).resin_mb(), 250);
+        // One log into an empty tank fills it exactly; a second squeeze is
+        // refused and changes nothing.
+        let mut tank = SqueezerTank::load(0);
+        assert!(tank.squeeze_one_log());
+        assert_eq!(tank.resin_mb(), 1000);
+        assert!(!tank.squeeze_one_log());
+        assert_eq!(tank.resin_mb(), 1000);
+        // A partly filled tank squeezes nothing either.
+        let mut partial = SqueezerTank::load(250);
+        assert!(!partial.squeeze_one_log());
+        assert_eq!(partial.resin_mb(), 250);
+    }
+
+    #[test]
+    fn a_chorus_squeeze_yields_125_mb_in_an_empty_tank_and_refuses_a_second() {
+        // Upstream (recipe/squeezer/base/liquid_chorus.json and
+        // liquid_chorus_proto.json): one popped chorus fruit or one proto
+        // chorus yields exactly 125 mB of liquid chorus into an empty tank;
+        // the menril log still yields its 1000 mB of menril resin.
+        assert_eq!(LIQUID_CHORUS_ID, "integrateddynamics:liquid_chorus");
+        assert_eq!(CHORUS_MB_PER_SQUEEZE, 125);
+        assert_eq!(
+            squeeze_recipe(POPPED_CHORUS_FRUIT_ID),
+            Some(SqueezeRecipe {
+                fluid: ProcessFluid::LiquidChorus,
+                amount_mb: CHORUS_MB_PER_SQUEEZE,
+            })
+        );
+        assert_eq!(
+            squeeze_recipe(PROTO_CHORUS_ID),
+            Some(SqueezeRecipe {
+                fluid: ProcessFluid::LiquidChorus,
+                amount_mb: CHORUS_MB_PER_SQUEEZE,
+            })
+        );
+        assert_eq!(
+            squeeze_recipe("integrateddynamics:menril_log").map(|r| (r.fluid, r.amount_mb)),
+            Some((ProcessFluid::MenrilResin, RESIN_PER_MENRIL_LOG_MB))
+        );
+        // A squeezed popped chorus fruit fills an empty tank exactly and a
+        // second squeeze into the now-nonempty tank is refused unchanged.
+        let mut tank = SqueezerTank::default();
+        assert!(tank.squeeze_item(POPPED_CHORUS_FRUIT_ID));
+        assert_eq!(tank.fluid(), ProcessFluid::LiquidChorus);
+        assert_eq!(tank.fluid().id(), LIQUID_CHORUS_ID);
+        assert_eq!(tank.amount_mb(), 125);
+        assert!(!tank.squeeze_item(POPPED_CHORUS_FRUIT_ID));
+        assert_eq!(tank.fluid(), ProcessFluid::LiquidChorus);
+        assert_eq!(tank.amount_mb(), 125);
+        // A proto chorus gives the same fluid and amount.
+        let mut proto = SqueezerTank::default();
+        assert!(proto.squeeze_item(PROTO_CHORUS_ID));
+        assert_eq!(proto.fluid(), ProcessFluid::LiquidChorus);
+        assert_eq!(proto.amount_mb(), 125);
+    }
+
+    #[test]
+    fn a_chorus_basin_dries_over_300_ticks_into_one_crystalized_chorus_block() {
+        // Upstream (recipe/drying_basin/base/crystalized_chorus_block.json):
+        // 1000 mB of liquid chorus dries over exactly 300 ticks into one
+        // crystalized chorus block; the menril resin basin stays 150 ticks.
+        assert_eq!(
+            CRYSTALIZED_CHORUS_BLOCK_ID,
+            "integrateddynamics:crystalized_chorus_block"
+        );
+        assert_eq!(CHORUS_MB_PER_CRYSTALIZED_BLOCK, 1000);
+        assert_eq!(CRYSTALIZED_CHORUS_DRY_TICKS, 300);
+        let recipe = drying_recipe(ProcessFluid::LiquidChorus)
+            .expect("liquid chorus has a carried drying recipe");
+        assert_eq!(recipe.input, ProcessFluid::LiquidChorus);
+        assert_eq!(recipe.amount_mb, CHORUS_MB_PER_CRYSTALIZED_BLOCK);
+        assert_eq!(recipe.ticks, CRYSTALIZED_CHORUS_DRY_TICKS);
+        assert_eq!(recipe.output_item, CRYSTALIZED_CHORUS_BLOCK_ID);
+        assert_eq!(
+            drying_recipe(ProcessFluid::MenrilResin).map(|r| (r.ticks, r.output_item)),
+            Some((CRYSTALIZED_DRY_TICKS, CRYSTALIZED_MENRIL_BLOCK_ID))
+        );
+        let mut basin = DryingBasin::default();
+        assert!(basin.fill_fluid(ProcessFluid::LiquidChorus));
+        assert_eq!(basin.fluid(), ProcessFluid::LiquidChorus);
+        assert_eq!(basin.amount_mb(), 1000);
+        assert!(!basin.fill_fluid(ProcessFluid::LiquidChorus));
+        for _ in 0..300 {
+            basin.tick_one();
+        }
+        assert_eq!(basin.progress(), 300);
+        assert_eq!(basin.amount_mb(), 1000);
+        assert_eq!(basin.output(), 0);
+        assert_eq!(basin.output_item(), None);
+        basin.tick_one();
+        assert_eq!(basin.amount_mb(), 0);
+        assert_eq!(basin.progress(), 0);
+        assert_eq!(basin.output(), 1);
+        assert_eq!(basin.output_item(), Some(CRYSTALIZED_CHORUS_BLOCK_ID));
+    }
+
+    #[test]
+    fn an_underfull_or_mismatched_chorus_tank_never_progresses() {
+        let mut thin = DryingBasin::load_fluid(ProcessFluid::LiquidChorus, 999, 40, None);
+        thin.tick_one();
+        assert_eq!(thin.progress(), 0);
+        assert_eq!(thin.amount_mb(), 999);
+        let mut mismatched = DryingBasin::load_fluid(ProcessFluid::Empty, 1000, 40, None);
+        mismatched.tick_one();
+        assert_eq!(mismatched.progress(), 0);
+        assert_eq!(mismatched.amount_mb(), 1000);
+    }
+
+    #[test]
+    fn a_loaded_tank_keeps_its_saved_fluid_identity_and_readouts_name_it() {
+        let squeezed = SqueezerTank::load_fluid(ProcessFluid::LiquidChorus, 125);
+        assert_eq!(squeezed.fluid(), ProcessFluid::LiquidChorus);
+        assert_eq!(squeezed.amount_mb(), 125);
+        let saved = DryingBasin::load_fluid(ProcessFluid::LiquidChorus, 1000, 40, None);
+        assert_eq!(saved.fluid(), ProcessFluid::LiquidChorus);
+        assert_eq!(saved.amount_mb(), 1000);
+        assert_eq!(saved.fluid().id(), LIQUID_CHORUS_ID);
+        assert_eq!(
+            ProcessFluid::from_id("integrateddynamics:liquid_chorus"),
+            Some(ProcessFluid::LiquidChorus)
+        );
+        assert_eq!(
+            ProcessFluid::from_id("integrateddynamics:menril_resin"),
+            Some(ProcessFluid::MenrilResin)
+        );
+        assert_eq!(
+            ProcessFluid::from_id("minecraft:empty"),
+            Some(ProcessFluid::Empty)
+        );
+        assert_eq!(ProcessFluid::from_id("integrateddynamics:unknown"), None);
+        assert_eq!(
+            crystalized_output_item("integrateddynamics:crystalized_chorus_block"),
+            Some(CRYSTALIZED_CHORUS_BLOCK_ID)
+        );
+        assert_eq!(
+            crystalized_output_item("integrateddynamics:crystalized_menril_block"),
+            Some(CRYSTALIZED_MENRIL_BLOCK_ID)
+        );
+        assert_eq!(crystalized_output_item("minecraft:stone"), None);
+    }
+
+    #[test]
+    fn a_drying_basin_drains_one_bucket_of_resin_into_one_crystalized_block() {
+        // Upstream (recipe/drying_basin/base/crystalized_menril_block.json +
+        // BlockEntityDryingBasin ticker): 1000 mB resin dries over 150 ticks
+        // into one crystalized menril block; the fluid drains at completion.
+        assert_eq!(DRYING_BASIN_TANK_CAPACITY_MB, 1000);
+        assert_eq!(CRYSTALIZED_DRY_TICKS, 150);
+        assert_eq!(RESIN_MB_PER_CRYSTALIZED_BLOCK, 1000);
+        // Restored amounts clamp to the declared ranges.
+        let clamped = DryingBasin::load(-5, 999, 9);
+        assert_eq!(clamped.resin_mb(), 0);
+        assert_eq!(clamped.progress(), 150);
+        assert_eq!(clamped.output(), 1);
+        // Fill only into an empty tank (the squeeze-into-empty rule carried).
+        let mut basin = DryingBasin::load(0, 0, 0);
+        assert!(basin.fill_resin());
+        assert_eq!(basin.resin_mb(), 1000);
+        assert!(!basin.fill_resin());
+        // Ticks advance progress only with a full tank and no output yet;
+        // at 150 ticks the next tick drains the resin and yields one block.
+        for _ in 0..150 {
+            basin.tick_one();
+        }
+        assert_eq!(basin.resin_mb(), 1000);
+        assert_eq!(basin.progress(), 150);
+        assert_eq!(basin.output(), 0);
+        basin.tick_one();
+        assert_eq!(basin.resin_mb(), 0);
+        assert_eq!(basin.output(), 1);
+        assert_eq!(basin.progress(), 0);
+        // With the output slot occupied nothing progresses or drains.
+        basin.tick_one();
+        assert_eq!(basin.output(), 1);
+        assert_eq!(basin.resin_mb(), 0);
+        // An under-full tank never progresses (insufficient-resin edge).
+        let mut thin = DryingBasin::load(999, 40, 0);
+        thin.tick_one();
+        assert_eq!(thin.progress(), 0);
+        assert_eq!(thin.resin_mb(), 999);
+        // An empty tank stays empty and idle.
+        let mut dry = DryingBasin::load(0, 40, 0);
+        dry.tick_one();
+        assert_eq!(dry.progress(), 0);
+        assert_eq!(dry.output(), 0);
+    }
+
+    #[test]
+    fn a_transformer_applies_operators_to_typed_values_exactly() {
+        // Upstream's unary operators (Operators.java:140-145, :216-228):
+        // not negates a boolean; increment/decrement step a number by one,
+        // preserving its exact type. Wrong-type and overflow refuse.
+        assert_eq!(
+            apply_operator("increment", &TypedValue::Integer(7)),
+            Some(TypedValue::Integer(8))
+        );
+        assert_eq!(
+            apply_operator("decrement", &TypedValue::Integer(7)),
+            Some(TypedValue::Integer(6))
+        );
+        assert_eq!(
+            apply_operator("increment", &TypedValue::Long(3_000_000_000)),
+            Some(TypedValue::Long(3_000_000_001))
+        );
+        assert_eq!(
+            apply_operator("increment", &TypedValue::Long(-5)),
+            Some(TypedValue::Long(-4))
+        );
+        assert_eq!(
+            apply_operator("not", &TypedValue::Boolean(true)),
+            Some(TypedValue::Boolean(false))
+        );
+        assert_eq!(
+            apply_operator("not", &TypedValue::Boolean(false)),
+            Some(TypedValue::Boolean(true))
+        );
+        // Wrong-type differentials refuse (upstream getValue throws).
+        assert_eq!(apply_operator("not", &TypedValue::Integer(7)), None);
+        assert_eq!(
+            apply_operator("increment", &TypedValue::Boolean(true)),
+            None
+        );
+        assert_eq!(
+            apply_operator("decrement", &TypedValue::Boolean(false)),
+            None
+        );
+        // Overflow refuses instead of wrapping.
+        assert_eq!(
+            apply_operator("increment", &TypedValue::Integer(i64::MAX)),
+            None
+        );
+        assert_eq!(
+            apply_operator("decrement", &TypedValue::Long(i64::MIN)),
+            None
+        );
+        // Unknown operators refuse.
+        assert_eq!(apply_operator("negate", &TypedValue::Integer(7)), None);
+        assert_eq!(apply_operator("", &TypedValue::Boolean(true)), None);
+        // A string carries none of the unary operators.
+        assert_eq!(apply_operator("not", &TypedValue::String("x".into())), None);
+        assert_eq!(
+            apply_operator("increment", &TypedValue::String("7".into())),
+            None
+        );
+    }
+
+    #[test]
+    fn a_mechanical_squeezer_spends_80_fe_a_tick_for_fifteen_ticks_per_log() {
+        // Upstream (BlockMechanicalSqueezerConfig: capacity 100000,
+        // consumption 80; menril_resin_logs recipe: duration 15, 1000 mB,
+        // 2 guaranteed chunks): a charged machine squeezes one log for
+        // 15 working ticks at 80 FE each (1200 FE), then emits resin+chunks.
+        assert_eq!(MECH_ENERGY_CAPACITY, 100_000);
+        assert_eq!(MECH_ENERGY_PER_TICK, 80);
+        assert_eq!(MECH_SQUEEZE_TICKS, 15);
+        assert_eq!(MECH_SQUEEZER_TANK_CAPACITY_MB, 100_000);
+        assert_eq!(GUARANTEED_CHUNKS_PER_MECH_SQUEEZE, 2);
+        let mut machine = MechanicalSqueezer::load(MechanicalSqueezerSaved {
+            energy: -5,
+            ..MechanicalSqueezerSaved::default()
+        });
+        assert_eq!(machine.energy(), 0);
+        assert_eq!(machine.progress(), 0);
+        // Charging is room-bound (receiveEnergy semantics).
+        assert_eq!(machine.charge(5000), 5000);
+        assert_eq!(machine.charge(200_000), 95_000);
+        assert_eq!(machine.energy(), 100_000);
+        // No input, no work; energy alone does nothing.
+        machine.tick_one();
+        assert_eq!(machine.fluid_mb(), 0);
+        assert!(machine.insert_input(SqueezeInput::MenrilLog));
+        for _ in 0..14 {
+            machine.tick_one();
+        }
+        assert_eq!(machine.progress(), 14);
+        assert_eq!(machine.fluid_mb(), 0);
+        machine.tick_one();
+        // Fifteen progress ticks spend 15 x 80 FE; completion (input
+        // consumed, fluid+chunks emitted) lands on the next tick.
+        assert_eq!(machine.progress(), 15);
+        assert_eq!(machine.fluid_mb(), 0);
+        assert_eq!(machine.energy(), 100_000 - 15 * 80);
+        machine.tick_one();
+        assert_eq!(machine.input(), 0);
+        assert_eq!(machine.fluid(), ProcessFluid::MenrilResin);
+        assert_eq!(machine.fluid_mb(), 1000);
+        assert_eq!(machine.output_item(), ChunkItem::CrystalizedMenrilChunk);
+        assert_eq!(machine.output_chunks(), 2);
+        assert_eq!(machine.progress(), 0);
+        assert_eq!(machine.energy(), 100_000 - 15 * 80);
+        // Without energy the machine holds progress and spends nothing.
+        let mut dry = MechanicalSqueezer::load(MechanicalSqueezerSaved {
+            energy: 79,
+            input: 1,
+            ..MechanicalSqueezerSaved::default()
+        });
+        dry.tick_one();
+        assert_eq!(dry.progress(), 0);
+        assert_eq!(dry.energy(), 79);
+        assert_eq!(dry.input(), 1);
+        let mut paused = MechanicalSqueezer::load(MechanicalSqueezerSaved {
+            progress: 7,
+            input: 1,
+            ..MechanicalSqueezerSaved::default()
+        });
+        paused.tick_one();
+        assert_eq!(paused.progress(), 7);
+        // Input stack clamps at the vanilla cap; a full tank refuses work.
+        let mut stacked = MechanicalSqueezer::load(MechanicalSqueezerSaved {
+            energy: 100_000,
+            fluid: ProcessFluid::MenrilResin,
+            fluid_mb: 100_000,
+            input: 64,
+            ..MechanicalSqueezerSaved::default()
+        });
+        assert!(!stacked.insert_input(SqueezeInput::MenrilLog));
+        stacked.tick_one();
+        assert_eq!(stacked.fluid_mb(), 100_000);
+    }
+
+    #[test]
+    fn a_mechanical_drying_basin_dries_in_fifteen_powered_ticks() {
+        // Upstream (mechanical_drying_basin crystalized menril recipe): 1000 mB
+        // resin -> 1 crystalized block over 15 ticks at 80 FE/tick.
+        assert_eq!(
+            mech_drying_recipe(ProcessFluid::MenrilResin).map(|recipe| recipe.amount_mb),
+            Some(1000)
+        );
+        let mut basin = MechanicalDryingBasin::load(MechanicalDryingBasinSaved {
+            energy: 5000,
+            ..MechanicalDryingBasinSaved::default()
+        });
+        assert!(basin.fill_fluid(ProcessFluid::MenrilResin));
+        assert!(!basin.fill_fluid(ProcessFluid::MenrilResin));
+        for _ in 0..15 {
+            basin.tick_one();
+        }
+        assert_eq!(basin.fluid_mb(), 1000);
+        assert_eq!(basin.output(), 0);
+        basin.tick_one();
+        assert_eq!(basin.fluid_mb(), 0);
+        assert_eq!(basin.output(), 1);
+        assert_eq!(basin.energy(), 5000 - 15 * 80);
+        // Unpowered: progress holds, nothing drains.
+        let mut unpowered = MechanicalDryingBasin::load(MechanicalDryingBasinSaved {
+            fluid: ProcessFluid::MenrilResin,
+            fluid_mb: 1000,
+            progress: 3,
+            ..MechanicalDryingBasinSaved::default()
+        });
+        unpowered.tick_one();
+        assert_eq!(unpowered.progress(), 3);
+        assert_eq!(unpowered.fluid_mb(), 1000);
+        assert_eq!(unpowered.output(), 0);
+    }
+
+    #[test]
+    fn the_mechanical_chorus_recipes_are_the_jars() {
+        // Jar: mechanical_squeezer/base/liquid_chorus{,_proto}.json and
+        // mechanical_drying_basin/base/crystalized_chorus_block.json.
+        assert_eq!(
+            SqueezeInput::from_id(MENRIL_LOG_ID),
+            Some(SqueezeInput::MenrilLog)
+        );
+        assert_eq!(
+            SqueezeInput::from_id(POPPED_CHORUS_FRUIT_ID),
+            Some(SqueezeInput::PoppedChorusFruit)
+        );
+        assert_eq!(
+            SqueezeInput::from_id(PROTO_CHORUS_ID),
+            Some(SqueezeInput::ProtoChorus)
+        );
+        assert_eq!(SqueezeInput::from_id("minecraft:stone"), None);
+        assert_eq!(SqueezeInput::PoppedChorusFruit.id(), POPPED_CHORUS_FRUIT_ID);
+        let fruit = SqueezeInput::PoppedChorusFruit.recipe();
+        assert_eq!(fruit.fluid, ProcessFluid::LiquidChorus);
+        assert_eq!(fruit.amount_mb, CHORUS_MB_PER_SQUEEZE);
+        assert_eq!(fruit.chunks_item, ChunkItem::CrystalizedChorusChunk);
+        assert_eq!(fruit.guaranteed_chunks, 2);
+        assert_eq!(fruit.ticks, 15);
+        let proto = SqueezeInput::ProtoChorus.recipe();
+        assert_eq!(proto.fluid, ProcessFluid::LiquidChorus);
+        assert_eq!(proto.amount_mb, CHORUS_MB_PER_SQUEEZE);
+        // The proto recipe ships two 50%-chance chunks only; chance outputs
+        // are not carried, so nothing is guaranteed.
+        assert_eq!(proto.guaranteed_chunks, 0);
+        let log = SqueezeInput::MenrilLog.recipe();
+        assert_eq!(log.fluid, ProcessFluid::MenrilResin);
+        assert_eq!(log.amount_mb, RESIN_PER_MENRIL_LOG_MB);
+        assert_eq!(log.chunks_item, ChunkItem::CrystalizedMenrilChunk);
+        assert_eq!(log.guaranteed_chunks, GUARANTEED_CHUNKS_PER_MECH_SQUEEZE);
+        assert_eq!(
+            ChunkItem::CrystalizedChorusChunk.id(),
+            CRYSTALIZED_CHORUS_CHUNK_ID
+        );
+        assert_eq!(
+            ChunkItem::from_id(CRYSTALIZED_MENRIL_CHUNK_ID),
+            Some(ChunkItem::CrystalizedMenrilChunk)
+        );
+        // The mechanical drying is the base recipe at the tenfold speed.
+        assert_eq!(
+            mech_drying_recipe(ProcessFluid::MenrilResin).map(|recipe| recipe.ticks),
+            Some(15)
+        );
+        assert_eq!(
+            mech_drying_recipe(ProcessFluid::LiquidChorus).map(|recipe| recipe.ticks),
+            Some(30)
+        );
+        assert_eq!(mech_drying_recipe(ProcessFluid::Empty), None);
+    }
+
+    #[test]
+    fn a_mechanical_squeezer_works_a_chorus_fruit_into_liquid_chorus() {
+        let mut machine = MechanicalSqueezer::load(MechanicalSqueezerSaved {
+            energy: 5000,
+            ..MechanicalSqueezerSaved::default()
+        });
+        assert!(machine.insert_input(SqueezeInput::PoppedChorusFruit));
+        // A different item is refused while the slot holds one.
+        assert!(!machine.insert_input(SqueezeInput::MenrilLog));
+        for _ in 0..15 {
+            machine.tick_one();
+        }
+        assert_eq!(machine.progress(), 15);
+        machine.tick_one();
+        assert_eq!(machine.fluid(), ProcessFluid::LiquidChorus);
+        assert_eq!(machine.fluid_mb(), CHORUS_MB_PER_SQUEEZE);
+        assert_eq!(machine.output_item(), ChunkItem::CrystalizedChorusChunk);
+        assert_eq!(machine.output_chunks(), 2);
+        assert_eq!(machine.energy(), 5000 - 15 * 80);
+    }
+
+    #[test]
+    fn a_mechanical_squeezer_keeps_one_fluid_identity_in_its_tank() {
+        // The tank already holds menril resin: a chorus squeeze must not
+        // start, because a tank holds one fluid.
+        let mut machine = MechanicalSqueezer::load(MechanicalSqueezerSaved {
+            energy: 5000,
+            fluid: ProcessFluid::MenrilResin,
+            fluid_mb: 1000,
+            ..MechanicalSqueezerSaved::default()
+        });
+        assert!(machine.insert_input(SqueezeInput::PoppedChorusFruit));
+        for _ in 0..20 {
+            machine.tick_one();
+        }
+        assert_eq!(machine.progress(), 0);
+        assert_eq!(machine.fluid(), ProcessFluid::MenrilResin);
+        assert_eq!(machine.fluid_mb(), 1000);
+        assert_eq!(machine.input(), 1);
+    }
+
+    #[test]
+    fn a_mechanical_drying_basin_dries_chorus_over_thirty_powered_ticks() {
+        let mut basin = MechanicalDryingBasin::load(MechanicalDryingBasinSaved {
+            energy: 5000,
+            ..MechanicalDryingBasinSaved::default()
+        });
+        assert!(basin.fill_fluid(ProcessFluid::LiquidChorus));
+        assert!(!basin.fill_fluid(ProcessFluid::MenrilResin));
+        for _ in 0..30 {
+            basin.tick_one();
+        }
+        assert_eq!(basin.progress(), 30);
+        assert_eq!(basin.output(), 0);
+        basin.tick_one();
+        assert_eq!(basin.fluid_mb(), 0);
+        assert_eq!(basin.output(), 1);
+        // The drained tank still names the fluid its output came from.
+        assert_eq!(basin.fluid(), ProcessFluid::LiquidChorus);
+        assert_eq!(basin.output_item(), Some(CRYSTALIZED_CHORUS_BLOCK_ID));
+        assert_eq!(basin.energy(), 5000 - 30 * 80);
+    }
+
+    #[test]
+    fn a_mechanical_machine_loads_its_saved_identities() {
+        let squeezer = MechanicalSqueezer::load(MechanicalSqueezerSaved {
+            energy: -5,
+            fluid: ProcessFluid::LiquidChorus,
+            fluid_mb: 125,
+            progress: 7,
+            input_item: SqueezeInput::ProtoChorus,
+            input: 2,
+            output_item: ChunkItem::CrystalizedChorusChunk,
+            output_chunks: 4,
+        });
+        assert_eq!(squeezer.energy(), 0);
+        assert_eq!(squeezer.fluid(), ProcessFluid::LiquidChorus);
+        assert_eq!(squeezer.fluid_mb(), 125);
+        assert_eq!(squeezer.progress(), 7);
+        assert_eq!(squeezer.input_item(), SqueezeInput::ProtoChorus);
+        assert_eq!(squeezer.input(), 2);
+        assert_eq!(squeezer.output_item(), ChunkItem::CrystalizedChorusChunk);
+        assert_eq!(squeezer.output_chunks(), 4);
+    }
+
+    #[test]
     fn an_inventory_count_sums_every_slot_exact_and_clamps_to_the_channel() {
         // Upstream's count aspect sums `getCount()` over every non-empty slot (0 for an
         // empty or absent inventory); the exact total is the readout, and only the
@@ -1648,6 +3882,9 @@ mod tests {
                 MachineAspect::IsEmpty,
                 MachineAspect::IsNonEmpty,
                 MachineAspect::FillRatio,
+                MachineAspect::Applicable,
+                MachineAspect::CanInsert,
+                MachineAspect::CanExtract,
             ]
         );
         assert_eq!(
@@ -1680,10 +3917,71 @@ mod tests {
             Some(MachineAspect::FillRatio)
         );
         assert_eq!(MachineAspect::FillRatio.name(), "fillratio");
-        assert_eq!(MachineAspect::from_name("caninsert"), None);
-        assert_eq!(MachineAspect::from_name("canextract"), None);
-        assert_eq!(MachineAspect::from_name("applicable"), None);
+        assert_eq!(
+            MachineAspect::from_name("caninsert"),
+            Some(MachineAspect::CanInsert)
+        );
+        assert_eq!(
+            MachineAspect::from_name("canextract"),
+            Some(MachineAspect::CanExtract)
+        );
+        assert_eq!(
+            MachineAspect::from_name("applicable"),
+            Some(MachineAspect::Applicable)
+        );
+        assert_eq!(MachineAspect::from_name("isreceiver"), None);
+        assert_eq!(MachineAspect::from_name("isprovider"), None);
         assert_eq!(MachineAspect::from_name("none"), None);
+    }
+
+    #[test]
+    fn the_energy_role_booleans_read_presence_and_simulated_probes() {
+        // Upstream (Aspects.java:606-625): applicable = a storage answers;
+        // caninsert/canextract = a simulated 1-FE insert/extract succeeds.
+        // Absent storage reads all false.
+        assert_eq!(
+            energy_role_reading(MachineAspect::Applicable, false, false, false),
+            0
+        );
+        assert_eq!(
+            energy_role_reading(MachineAspect::CanInsert, false, false, false),
+            0
+        );
+        assert_eq!(
+            energy_role_reading(MachineAspect::CanExtract, false, false, false),
+            0
+        );
+        // Empty battery: applicable and can insert, cannot extract.
+        assert_eq!(
+            energy_role_reading(MachineAspect::Applicable, true, true, false),
+            15
+        );
+        assert_eq!(
+            energy_role_reading(MachineAspect::CanInsert, true, true, false),
+            15
+        );
+        assert_eq!(
+            energy_role_reading(MachineAspect::CanExtract, true, true, false),
+            0
+        );
+        // Full battery: applicable and can extract, cannot insert.
+        assert_eq!(
+            energy_role_reading(MachineAspect::Applicable, true, false, true),
+            15
+        );
+        assert_eq!(
+            energy_role_reading(MachineAspect::CanInsert, true, false, true),
+            0
+        );
+        assert_eq!(
+            energy_role_reading(MachineAspect::CanExtract, true, false, true),
+            15
+        );
+        // Generator-shaped handler (never inserts): no caninsert ever.
+        assert_eq!(
+            energy_role_reading(MachineAspect::CanInsert, true, false, false),
+            0
+        );
     }
 
     #[test]
@@ -1943,5 +4241,412 @@ mod tests {
         assert_eq!(empty.fuel(), 0);
         assert_eq!(empty.burning(), 0);
         assert_eq!(empty.burning_max(), 0);
+    }
+    #[test]
+    fn a_menril_sapling_advances_stage_then_grows_only_on_soil() {
+        // Vanilla SaplingBlock (upstream's menril sapling, BlockMenrilSaplingConfig:38-42):
+        // a random tick on stage 0 advances the stage; on stage 1 it grows the tree.
+        // Either step needs soil it can stand on, with grass-or-dirt under the stump's
+        // four side cells (TrunkPlacerMenril:49-54); off soil nothing happens.
+        assert_eq!(
+            sapling_random_tick(0, true),
+            SaplingRandomTick::AdvanceStage
+        );
+        assert_eq!(sapling_random_tick(1, true), SaplingRandomTick::GrowTree);
+        assert_eq!(sapling_random_tick(0, false), SaplingRandomTick::Hold);
+        assert_eq!(sapling_random_tick(1, false), SaplingRandomTick::Hold);
+        assert!(menril_can_grow("minecraft:dirt", true));
+        assert!(menril_can_grow("minecraft:grass_block", true));
+        assert!(!menril_can_grow("minecraft:dirt", false));
+        assert!(!menril_can_grow("minecraft:stone", true));
+        assert!(!menril_can_grow("minecraft:air", true));
+    }
+
+    #[test]
+    fn a_menril_tree_at_minimum_height_has_the_placer_shape() {
+        // Upstream tree_menril.json: base_height 5, wider 3 (the minimum the random
+        // 5..=9 height range can draw; the range itself is not carried). The placer
+        // writes a stump cross at the sapling level, the base trunk, then a wider
+        // cross per wider level (TrunkPlacerMenril:62-90), and foliage rows of
+        // radius 1/2/2/2/2/1 from the attachment at base+8 with corners skipped
+        // (FoliagePlacerMenril:33-47), into air only.
+        let base: Pos = [10, 100, -5];
+        let tree = menril_tree_at(base);
+        assert_eq!(tree.logs.len(), 24);
+        assert_eq!(tree.leaves.len(), 76);
+        for cell in [
+            [10, 100, -5],
+            [10, 104, -5],
+            [10, 107, -5],
+            [9, 100, -5],
+            [11, 100, -5],
+            [10, 100, -4],
+            [10, 100, -6],
+            [10, 105, -6],
+            [11, 107, -5],
+        ] {
+            assert!(tree.logs.contains(&cell), "log at {cell:?}");
+        }
+        assert!(!tree.logs.contains(&[10, 108, -5]));
+        for cell in [[10, 108, -4], [12, 104, -5], [9, 103, -5], [10, 103, -4]] {
+            assert!(tree.leaves.contains(&cell), "leaves at {cell:?}");
+        }
+        assert!(!tree.leaves.contains(&[12, 104, -7]), "corners are skipped");
+        assert!(
+            !tree.leaves.contains(&[10, 108, -5]),
+            "the centre stays air"
+        );
+        assert!(
+            !tree.leaves.contains(&[10, 105, -6]),
+            "a wider arm is a log, not leaves"
+        );
+        assert!(
+            tree.logs.iter().all(|cell| !tree.leaves.contains(cell)),
+            "no cell is both log and leaves"
+        );
+    }
+
+    #[test]
+    fn the_menril_woodset_is_exactly_the_jar_ids() {
+        // Slice 10 gate (jar blockstates/lang): the twelve wood blocks and
+        // the berries item, nothing invented; slice 27 adds the two wall
+        // torches the pin's standing/wall pair now expresses.
+        assert_eq!(MENRIL_WOODSET_BLOCKS.len(), 14);
+        for id in [
+            "integrateddynamics:menril_planks",
+            "integrateddynamics:menril_planks_stairs",
+            "integrateddynamics:menril_slab",
+            "integrateddynamics:menril_door",
+            "integrateddynamics:menril_fence",
+            "integrateddynamics:menril_fence_gate",
+            "integrateddynamics:menril_log_stripped",
+            "integrateddynamics:menril_wood",
+            "integrateddynamics:menril_wood_stripped",
+            "integrateddynamics:menril_log_filled",
+            "integrateddynamics:menril_torch",
+            "integrateddynamics:menril_torch_stone",
+            "integrateddynamics:menril_torch_wall",
+            "integrateddynamics:menril_torch_stone_wall",
+        ] {
+            assert!(menril_woodset_block(id).is_some(), "{id} is landed");
+        }
+        assert_eq!(
+            MENRIL_BERRIES_ID, "integrateddynamics:menril_berries",
+            "berries item id from the jar lang/model"
+        );
+    }
+
+    #[test]
+    fn undeclared_and_blocked_woodset_ids_are_refused() {
+        // The refusal edge: invented ids must not resolve. Slice 27 landed
+        // the wall torches, so the refusal example is an id the jar never had.
+        assert_eq!(
+            menril_woodset_block("integrateddynamics:menril_button"),
+            None
+        );
+        assert_eq!(
+            menril_woodset_block("integrateddynamics:menril_berries"),
+            None
+        );
+        assert_eq!(
+            menril_woodset_block("integrateddynamics:menril_plank"),
+            None
+        );
+        assert_eq!(menril_woodset_block("minecraft:oak_planks"), None);
+        assert_eq!(menril_woodset_block(""), None);
+    }
+
+    #[test]
+    fn menril_torch_light_is_the_vanilla_torch_level() {
+        // The torch-template light route (spirit_fire precedent): the two
+        // floor torches and (slice 27) their wall forms emit vanilla torch
+        // light.
+        assert_eq!(
+            menril_torch_light("integrateddynamics:menril_torch"),
+            Some(14)
+        );
+        assert_eq!(
+            menril_torch_light("integrateddynamics:menril_torch_stone"),
+            Some(14)
+        );
+        assert_eq!(
+            menril_torch_light("integrateddynamics:menril_torch_wall"),
+            Some(14)
+        );
+        assert_eq!(
+            menril_torch_light("integrateddynamics:menril_torch_stone_wall"),
+            Some(14)
+        );
+        assert_eq!(menril_torch_light("integrateddynamics:menril_planks"), None);
+    }
+
+    #[test]
+    fn the_crystalized_menril_variants_are_exactly_the_jar_ids() {
+        // Slice 22 gate (jar blockstates/models/loot/recipes/lang): the five
+        // variant blocks beside the carried crystalized block, nothing
+        // invented. Chorus variants exist in the jar but are out of scope.
+        assert_eq!(CRYSTALIZED_MENRIL_VARIANTS.len(), 5);
+        for id in [
+            "integrateddynamics:crystalized_menril_block_slab",
+            "integrateddynamics:crystalized_menril_block_stairs",
+            "integrateddynamics:crystalized_menril_brick",
+            "integrateddynamics:crystalized_menril_brick_slab",
+            "integrateddynamics:crystalized_menril_brick_stairs",
+        ] {
+            assert!(crystalized_menril_variant(id).is_some(), "{id} is landed");
+        }
+    }
+
+    #[test]
+    fn the_crystalized_parent_block_and_unknown_ids_are_not_variants() {
+        // The parent block has been carried since slice 14; it is not one of
+        // the variants. The chorus family and ids the jar never had must not
+        // resolve.
+        assert_eq!(
+            crystalized_menril_variant("integrateddynamics:crystalized_menril_block"),
+            None
+        );
+        assert_eq!(
+            crystalized_menril_variant("integrateddynamics:crystalized_chorus_brick"),
+            None
+        );
+        assert_eq!(
+            crystalized_menril_variant("minecraft:stone_brick_stairs"),
+            None
+        );
+        assert_eq!(crystalized_menril_variant(""), None);
+    }
+
+    #[test]
+    fn the_crystalized_chorus_variants_are_exactly_the_jar_ids() {
+        // Slice 23 gate (jar blockstates/models/loot/recipes/lang): the six
+        // chorus blocks the jar ships, nothing invented.
+        assert_eq!(CRYSTALIZED_CHORUS_VARIANTS.len(), 6);
+        for id in [
+            "integrateddynamics:crystalized_chorus_block",
+            "integrateddynamics:crystalized_chorus_block_slab",
+            "integrateddynamics:crystalized_chorus_block_stairs",
+            "integrateddynamics:crystalized_chorus_brick",
+            "integrateddynamics:crystalized_chorus_brick_slab",
+            "integrateddynamics:crystalized_chorus_brick_stairs",
+        ] {
+            assert!(crystalized_chorus_variant(id).is_some(), "{id} is landed");
+        }
+    }
+
+    #[test]
+    fn an_entity_reader_is_a_known_part() {
+        // Upstream's `PartTypeEntityReader` is placed like any other part item; the
+        // cable must name it, or the item click cannot place one. (Slice 31 stores it
+        // in the cable's saved compound like the Machine Reader: a seventh enum value
+        // on six faces is 117,649 states, over the pin's 65,536-state block limit.)
+        assert!(
+            Part::from_name("entity_reader").is_some(),
+            "the cable must accept an entity reader"
+        );
+        assert_eq!(
+            Part::from_name("entity_reader").map(Part::name),
+            Some("entity_reader")
+        );
+    }
+
+    #[test]
+    fn an_entity_reader_keeps_its_cable_active_and_lists_its_face() {
+        // `status_for` counts any carried part; an entity reader is a part too, and the
+        // recompute must find only its own faces (never sampling them as another reader).
+        let parts = PartSlots::new()
+            .with(1, Part::EntityReader)
+            .with(3, Part::Reader)
+            .with(4, Part::EntityReader);
+        assert_eq!(
+            status_for(PartSlots::new().with(1, Part::EntityReader), 12),
+            Status::Active,
+            "a cable carrying only an entity reader still has a part"
+        );
+        assert_eq!(parts.entity_reader_faces().collect::<Vec<_>>(), vec![1, 4]);
+        assert_eq!(parts.reader_faces().collect::<Vec<_>>(), vec![3]);
+        assert!(parts.has_part());
+    }
+
+    #[test]
+    fn the_item_frame_rotation_aspect_round_trips_its_name() {
+        // Aspects.java:214-217 INTEGER_ITEMFRAMEROTATION (property `itemframerotation`)
+        // is the Entity Reader's one integer aspect; the list/object/itemstack aspects
+        // (`entities`, `players`, `entity`, `itemframecontents`) need typed values and
+        // do not parse here.
+        assert_eq!(EntityAspect::ALL, [EntityAspect::ItemFrameRotation]);
+        assert_eq!(
+            EntityAspect::from_name("itemframerotation"),
+            Some(EntityAspect::ItemFrameRotation)
+        );
+        assert_eq!(EntityAspect::ItemFrameRotation.name(), "itemframerotation");
+        assert_eq!(EntityAspect::from_name("entities"), None);
+    }
+
+    #[test]
+    fn an_item_frame_rotation_reads_exact_and_carries_its_level() {
+        // Upstream's PROP_GET_ITEMFRAME reads `itemFrame.getRotation()` (0..7) and 0
+        // for no frame; the exact value is the readout and the channel is its 0..15
+        // redstone level.
+        assert_eq!(entity_reading(EntityAspect::ItemFrameRotation, 3), 3);
+        assert_eq!(entity_reading(EntityAspect::ItemFrameRotation, 0), 0);
+        assert_eq!(entity_reading(EntityAspect::ItemFrameRotation, 7), 7);
+        assert_eq!(entity_redstone_level(3), 3);
+        assert_eq!(entity_redstone_level(20), 15);
+    }
+
+    #[test]
+    fn a_block_reads_its_position_light_and_presence_exact_and_carries_the_clamp() {
+        // Upstream's Block PROP_GET is `PartTarget.getTarget().getPos()`: the position
+        // is the block on the reader's face, the light is `getMaxLocalRawBrightness`
+        // there, and `block` is `getBlock() != Blocks.AIR`. The exact integer is the
+        // readout; the channel clamps it to 0..15.
+        let glowstone = BlockView {
+            pos: [201, 102, 202],
+            light: 15,
+            non_air: true,
+        };
+        assert_eq!(block_reading(BlockAspect::PosX, glowstone), 201);
+        assert_eq!(block_reading(BlockAspect::PosY, glowstone), 102);
+        assert_eq!(block_reading(BlockAspect::PosZ, glowstone), 202);
+        assert_eq!(block_reading(BlockAspect::Light, glowstone), 15);
+        assert_eq!(block_reading(BlockAspect::Block, glowstone), 15);
+        assert_eq!(block_redstone_level(201), 15);
+        assert_eq!(block_redstone_level(15), 15);
+        assert_eq!(block_redstone_level(14), 14);
+        let stone = BlockView {
+            light: 0,
+            ..glowstone
+        };
+        assert_eq!(block_reading(BlockAspect::Light, stone), 0);
+        assert_eq!(block_reading(BlockAspect::Block, stone), 15);
+        assert_eq!(block_reading(BlockAspect::PosX, stone), 201);
+        let air = BlockView {
+            non_air: false,
+            ..stone
+        };
+        assert_eq!(block_reading(BlockAspect::Block, air), 0);
+        // A negative coordinate stays exact and clamps to 0 on the channel.
+        let negative = BlockView {
+            pos: [-5, -60, 7],
+            ..air
+        };
+        assert_eq!(block_reading(BlockAspect::PosY, negative), -60);
+        assert_eq!(block_redstone_level(-60), 0);
+    }
+
+    #[test]
+    fn a_block_reader_is_a_known_part() {
+        // Upstream's `PartTypeBlockReader` is placed like any other part item; the
+        // cable must name it, or the item click cannot place one. (Slice 32 stores it
+        // in the cable's saved compound like the Machine and Entity Readers: a ninth
+        // enum value on six faces is far over the pin's 65,536-state block limit.)
+        assert!(
+            Part::from_name("block_reader").is_some(),
+            "the cable must accept a block reader"
+        );
+        assert_eq!(
+            Part::from_name("block_reader").map(Part::name),
+            Some("block_reader")
+        );
+    }
+
+    #[test]
+    fn a_block_reader_keeps_its_cable_active_and_lists_its_face() {
+        // `status_for` counts any carried part; a block reader is a part too, and the
+        // recompute must find only its own faces (never sampling them as another reader).
+        let parts = PartSlots::new()
+            .with(1, Part::BlockReader)
+            .with(3, Part::Reader)
+            .with(4, Part::BlockReader);
+        assert_eq!(
+            status_for(PartSlots::new().with(1, Part::BlockReader), 12),
+            Status::Active,
+            "a cable carrying only a block reader still has a part"
+        );
+        assert_eq!(parts.block_reader_faces().collect::<Vec<_>>(), vec![1, 4]);
+        assert_eq!(parts.reader_faces().collect::<Vec<_>>(), vec![3]);
+        assert!(parts.has_part());
+    }
+
+    #[test]
+    fn a_block_string_aspect_keeps_its_exact_text_and_carries_no_redstone_level() {
+        // Aspects.java:162-165 dimension is `world.dimension().location().toString()`;
+        // :200-207 biome is the biome key at the target. Both are string typed values
+        // with no redstone conversion upstream (the writer's value aspects are
+        // boolean and integer only), so the channel reads 0.
+        let view = BlockTextView {
+            dimension: "minecraft:the_end".to_owned(),
+            biome: Some("minecraft:plains".to_owned()),
+        };
+        assert_eq!(
+            block_text_reading(BlockAspect::Dimension, &view),
+            Some("minecraft:the_end")
+        );
+        assert_eq!(
+            block_text_reading(BlockAspect::Biome, &view),
+            Some("minecraft:plains")
+        );
+        // An absent biome (an unloaded position) reads the empty string.
+        let absent = BlockTextView {
+            dimension: "minecraft:the_end".to_owned(),
+            biome: None,
+        };
+        assert_eq!(block_text_reading(BlockAspect::Biome, &absent), Some(""));
+        // A channel aspect has no string reading.
+        assert_eq!(block_text_reading(BlockAspect::PosX, &absent), None);
+        assert_eq!(block_text_reading(BlockAspect::Block, &absent), None);
+        let target = BlockView {
+            pos: [201, 102, 202],
+            light: 15,
+            non_air: true,
+        };
+        assert_eq!(block_reading(BlockAspect::Dimension, target), 0);
+        assert_eq!(
+            block_redstone_level(block_reading(BlockAspect::Dimension, target)),
+            0
+        );
+        assert_eq!(block_reading(BlockAspect::Biome, target), 0);
+    }
+
+    #[test]
+    fn the_block_aspects_round_trip_their_names() {
+        // Aspects.java:157-208 lists the block aspects `block`, `dimension`, `posx`,
+        // `posy`, `posz`, the block object, `tile` (NBT), `biome` and `light`; the
+        // carried seven are the five channel values plus the two strings.
+        assert_eq!(BlockAspect::ALL.len(), 7);
+        for aspect in BlockAspect::ALL {
+            assert_eq!(BlockAspect::from_name(aspect.name()), Some(aspect));
+        }
+        assert_eq!(
+            BlockAspect::from_name("dimension"),
+            Some(BlockAspect::Dimension)
+        );
+        assert_eq!(BlockAspect::from_name("biome"), Some(BlockAspect::Biome));
+        assert_eq!(BlockAspect::from_name("tile"), None);
+        assert_eq!(BlockAspect::from_name("none"), None);
+    }
+
+    #[test]
+    fn the_two_crystalized_families_refuse_each_others_ids() {
+        // The menril and chorus families are separate tables: an id of one
+        // never resolves in the other, and unknown ids never resolve.
+        assert_eq!(
+            crystalized_chorus_variant("integrateddynamics:crystalized_menril_block_slab"),
+            None
+        );
+        assert_eq!(
+            crystalized_menril_variant("integrateddynamics:crystalized_chorus_block_slab"),
+            None
+        );
+        assert_eq!(
+            crystalized_chorus_variant("integrateddynamics:crystalized_menril_block"),
+            None
+        );
+        assert_eq!(
+            crystalized_chorus_variant("minecraft:stone_brick_stairs"),
+            None
+        );
+        assert_eq!(crystalized_chorus_variant(""), None);
     }
 }

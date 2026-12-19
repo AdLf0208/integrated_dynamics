@@ -1,0 +1,14 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "group": "integrateddynamics:crystalized_menril",
+  "pattern": [
+    "###"
+  ],
+  "key": {
+    "#": "integrateddynamics:crystalized_menril_brick"
+  },
+  "result": {
+    "count": 6,
+    "id": "integrateddynamics:crystalized_menril_brick_slab"
+  }
+}

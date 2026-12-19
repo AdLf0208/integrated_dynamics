@@ -1,0 +1,10 @@
+{
+  "multipart": [
+    {
+      "apply": { "model": "integrateddynamics:block/squeezer" }
+    },
+    {
+      "apply": { "model": "integrateddynamics:block/squeezer_top_1" }
+    }
+  ]
+}
