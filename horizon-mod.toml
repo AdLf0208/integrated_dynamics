@@ -1,13 +1,15 @@
 id = "integrateddynamics"
 name = "Integrated Dynamics"
-version = "0.2.14"
+version = "0.2.48"
 description = """A port of Integrated Dynamics for Horizon: a Logic Cable network whose parts carry a
 redstone channel. A Redstone Reader samples the level of the block it faces into the connected
-cable network, a World Reader samples the light, weather or day cycle there, an Inventory
+cable network, a World Reader samples the light, weather or day cycle there (or carries the day
+and total game time as long typed values, and the daytime as an integer, into a Variable Store), an Inventory
 Reader counts the items in the container it faces, a Fluid Reader reads the amount in
-the tank it faces, a Machine Reader reads the stored energy of the Energy Battery or the Coal Generator it faces, a Coal Generator burns coal into a declared energy buffer, a Variable Store
-holds one typed integer, boolean or long value that an adjacent cable network carries, and every
-Redstone Writer on that network emits the channel from its own face. The logic programmer,
+the tank it faces, a Machine Reader reads the stored energy of the Energy Battery or the Coal Generator it faces, a Machine Writer inserts the channel's energy into the storage it faces, an Entity Reader reads an item frame's rotation in the block it faces, an Audio Reader reads the last note played for its instrument near the block it faces, an Audio Writer plays its instrument aspect's note from the cable channel or its sound aspect's exact sound id from a touching Variable Store, a Network Reader reads the connected network's cable count, an Effect Writer applies a potion effect to the living entity it faces while the channel runs, a Block Reader reads the block on its face (its position, its light, whether it is air, or the level's dimension and the target's biome as strings a touching Variable Store keeps), a Coal Generator burns coal into a declared energy buffer, a Variable Store
+holds one typed integer, boolean, long, double, string or list value that an adjacent cable network carries, and every
+Redstone Writer on that network emits the channel from its own face. The Mechanical Squeezer and Mechanical
+Drying Basin carry their tank's fluid identity and run both the menril and the chorus recipes. The logic programmer,
 materializer, proxy and delay, the remaining machines and part families are not ported yet."""
 authors = ["rubensworks (aka kroeser)", "Horizon native mod contributors"]
 # A native mod: Rust in src/, compiled by the launcher against the game build [native] pins,
@@ -23,6 +25,6 @@ side = "both"
 capabilities = ["registries"]
 
 [native]
-game = "26.3"
-horizon = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
-mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
+game = "26.4.1"
+horizon = "ee172b7b26ebc080a62d0914363e5e3c4de68c84"
+mixins = "4b21053b491513f3991272cca1898e39889de06c"

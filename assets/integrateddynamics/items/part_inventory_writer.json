@@ -1,0 +1,6 @@
+{
+  "model": {
+    "model": "integrateddynamics:item/part_inventory_writer",
+    "type": "minecraft:model"
+  }
+}

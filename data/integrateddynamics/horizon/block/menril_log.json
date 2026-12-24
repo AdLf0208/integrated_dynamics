@@ -1,0 +1,23 @@
+{
+  "default_state": {
+    "axis": "y"
+  },
+  "item": true,
+  "properties": {
+    "explosion_resistance": 2.0,
+    "hardness": 2.0,
+    "requires_tool": false,
+    "sounds": "minecraft:oak_log"
+  },
+  "state_properties": {
+    "axis": {
+      "type": "enum",
+      "values": [
+        "x",
+        "y",
+        "z"
+      ]
+    }
+  },
+  "template": "minecraft:stone"
+}

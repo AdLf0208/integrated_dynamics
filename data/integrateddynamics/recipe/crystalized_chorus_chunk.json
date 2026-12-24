@@ -1,0 +1,12 @@
+{
+  "category": "misc",
+  "group": "integrateddynamics:crystalized_chorus",
+  "ingredients": [
+    "integrateddynamics:crystalized_chorus_block"
+  ],
+  "result": {
+    "count": 9,
+    "id": "integrateddynamics:crystalized_chorus_chunk"
+  },
+  "type": "minecraft:crafting_shapeless"
+}

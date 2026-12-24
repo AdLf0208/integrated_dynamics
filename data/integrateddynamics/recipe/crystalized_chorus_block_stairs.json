@@ -1,0 +1,17 @@
+{
+  "category": "misc",
+  "group": "integrateddynamics:crystalized_chorus",
+  "key": {
+    "P": "integrateddynamics:crystalized_chorus_block"
+  },
+  "pattern": [
+    "P  ",
+    "PP ",
+    "PPP"
+  ],
+  "result": {
+    "count": 4,
+    "id": "integrateddynamics:crystalized_chorus_block_stairs"
+  },
+  "type": "minecraft:crafting_shaped"
+}

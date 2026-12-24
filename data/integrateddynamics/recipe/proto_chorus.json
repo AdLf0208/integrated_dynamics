@@ -1,0 +1,14 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "integrateddynamics:menril_berries",
+    "integrateddynamics:menril_berries",
+    "#c:ender_pearls",
+    "#c:ender_pearls"
+  ],
+  "result": {
+    "count": 1,
+    "id": "integrateddynamics:proto_chorus"
+  }
+}
