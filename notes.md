@@ -6395,3 +6395,191 @@ fail naming the observed 1. Gate first: check the jar's `part_extradimensional_r
 recipe/assets and whether the pin exposes the server player list at `ee172b7`
 (`host.players().server_players()` exists); if the recipe's `variable_transformer_input`
 remains gap 1, carry the part item and harness-give it as the other part slices do.
+
+## Slice 60: the Extra-Dimensional Reader's `playercount` aspect
+
+**Chosen from** the port's own `## Next slice` after slice 59, gate-first (logged in
+`ports/_shared/evidence/integrateddynamics-extradimensionalreader/gate.log`):
+`licence-gate.py` exit 0 (MIT, dispatchable), `dispatch-gate.py` exit 0 (ours on main -> an
+Update), `precheck-mod.py` exit 3 ("already ported - continue it, do not scaffold anew").
+Registry `main` head **0.2.48** (published 2026-12-24, sha256 `f8b50be309cd1131d2ab9fd950042601c59b7d6b19b5cea4565da8233a39b022`, game 26.4.1),
+no open `integrateddynamics` PR; delivered package at gate 0.2.48, 276,198 B sha256
+`f8b50be3…`; manifest already at `ee172b7` / 26.4.1 / mixins `4b21053b` (no recut needed).
+Version **0.2.49** is this slice's product.
+
+**Jar census** (jar `integrateddynamics-1.21.1-neoforge-1.38.2.jar`): `part_extradimensional_reader`
+crafting recipe (`E / PVP / E`, `V = integrateddynamics:variable_transformer_input`,
+`P = #c:ender_pearls`, `E = minecraft:ender_eye` — needs `variable_transformer_input`, gap 1, so
+the recipe is **not carried**); blockstate (six facing variants), block model parent
+`integrateddynamics:block/part_reader` with `extradimensional_reader_back/front` textures, item
+model, and the lang keys `parttype.integrateddynamics.extradimensional_reader` /
+`aspect.integrateddynamics.read.{integer.extradimensional.{playercount,ticktime,random},double.extradimensional.tps,list.extradimensional.players}`.
+
+**SDK surface at `ee172b7`**: `Players::server_players` exists
+(`ports/_shared/sdk/ee172b7/api-source/crates/horizon-mod-vocab/src/host/services.rs:498`),
+reached via `ServicesServerHost` on `&dyn ServerHost` (not `&dyn Host` — the first compile
+error was `E0599: no method named players found for &dyn Host`).
+
+### What the slice does
+
+- **The Extra-Dimensional Reader part** (`Part::ExtraDimensionalReader`, the
+  `integrateddynamics:part_extradimensional_reader` item) is placed on a cable face by
+  right-click or the operator `part` command, saved in the cable's block entity
+  (`extradimensional_<face>` byte) like the other extra readers (the same state census: a
+  seventh state value on six faces is over the pin's 65,536-state block limit).
+- **Its aspect** is `playercount` (the default for a placed part; `/integrateddynamics aspect
+  <pos> <face> playercount` selects it, operator-only, an unknown name refused by name with the
+  carried list `(playercount)`).
+- **The reading** is the server's online player count (`host.players().server_players().len()`),
+  exact in `info` as `extradimensional east=playercount:1` (the aspect joins the `aspects` line
+  as `east=playercount`) and clamped to the channel's 0..15 (`value 1; status active` at one
+  harness player). The player count is shared across dimensions, as upstream's
+  `getPlayerCount()` is.
+- **Runtime (`src/runtime.rs`):** `ExtraDimensionalAspect` (`ALL`, `from_name`, `name`),
+  `extra_dimensional_reading(aspect, players) -> u64`, `extra_dimensional_redstone_level(reading) -> u8`,
+  `Part::ExtraDimensionalReader` + `PartSlots::extra_dimensional_reader_faces`; three new unit
+  tests (`an_extra_dimensional_reader_is_a_known_saved_part`,
+  `an_extra_dimensional_reader_selects_the_playercount_aspect`,
+  `a_playercount_reading_is_the_exact_server_count_and_clamps_on_the_wire`), 135 -> 138 tests.
+- **Carried assets:** item declaration (`minecraft:paper` template), `items/` definition, item
+  model, block model, the two part textures, the five jar lang keys.
+
+### Deliberate deviations
+
+| Upstream | Here | Why |
+|---|---|---|
+| Fourteen aspects: `playercount`, `random`, `ticktime` (integers), `tps` (double), `players` (list) | `playercount` only | the pin has the server player list (its length is the count); tick statistics (`ticktime`/`tps`) have no pin surface, `random` needs a server RNG read, `players` needs a per-player typed list read; all are refused by name (`ticktime` in e2e BH) |
+| The aspect is picked in the part screen | saved `aspect_<face>` name set by the operator command; a placed part starts at `playercount` | the part screen is gap 3 |
+| The part is drawn on the cable by the multipart renderer | saved in the cable's compound, no model on the cable (item model renders) | the slice-7 saved-flag encoding; the state census forbids a seventh state value |
+| `part_extradimensional_reader` recipe uses `variable_transformer_input` | recipe not carried; item declared and harness-given | gap 1 (`variable_transformer_input`) |
+
+### Port defect fixed (found and proven in this slice)
+
+`/integrateddynamics part <pos> <face> <part>` replacing one saved-flag part with another (or
+clearing a saved-flag face to `none`) cleared only the flag of the newly written part, leaving
+the previous saved flag set — so a face that held the Audio Writer read back as audio_writer
+after writing a new part flag (`run 51689983440`: `part east extradimensional_reader` replied
+success, `parts` still said `east=audio_writer`). The slice fixes it with one shared
+`clear_saved_part_flags` helper called before writing any saved flag and on every state-part
+write, and `none` now clears the face even when the state property is already `none` (the
+F-phase removal path). Proven in game: BH clears the Audio Writer face and reads back
+`east=extradimensional_reader`, and F still removes the redstone reader and drops the channel
+to 0 (`value 0; status inactive`). This is a port defect, not an upstream one.
+
+### Coverage (slice 60)
+
+| family in the jar | state | where |
+|---|---|---|
+| `part_extradimensional_reader` item declared, given and held x1 | **tested** | BH: `Gave 1 [Extra-Dimensional Reader]`, inventory parsed 1 |
+| part placement on a cable face (saved flag `extradimensional_east`) + `parts` readback | **tested** | BH: `extradimensional_reader on the east side` reply + `parts ... east=extradimensional_reader` |
+| aspect `playercount` selection and `aspects` readout | **tested** | BH: `Extra-Dimensional Reader at 197,101,2 (east): aspect playercount`, `aspects east=playercount` |
+| playercount channel + exact readout (one harness player) | **tested** | BH: `value 1; status active`, `extradimensional east=playercount:1` |
+| an uncarried extra-dimensional aspect refused by name (`ticktime`) | **tested** | BH: `unknown aspect (playercount)` |
+| the invertible assertion | **tested** | `SELFTEST=BH`: `FAIL: BH (playercount channel): the cable's value is 1, expected 0 (selftest: must fail)` + `EXIT:1` (run 51713211432) |
+| `part_extradimensional_reader` recipe | **not carried** | needs `variable_transformer_input` (gap 1) |
+| aspects `random`, `ticktime` (integers), `tps` (double), `players` (list) | **not ported** | no server tick-statistics surface at the pin; `tps` needs the double typed path, `players` a per-player list read (the count is carried) |
+| the part model on the cable | **not drawn** | saved-flag encoding (slice 7 precedent); item model renders |
+
+### Red -> green (slice 60, hosted TDD)
+
+1. **Red** run **51672305436**: `fmt.log` caught the new test's formatting (`EXIT:1`), unit not run.
+2. **Red** run **51673308247** (formatting fixed): fmt `EXIT:0`; `unit.log` `EXIT:101` with 20
+   compile errors for the new API (`E0599` `ExtraDimensionalReader` x5 and
+   `extra_dimensional_reader_faces` x1, `E0433` `ExtraDimensionalAspect` x7, `E0425`
+   `extra_dimensional_reading` x2 / `extra_dimensional_redstone_level` x3); e2e skipped by the
+   ladder gate.
+3. **Build iterations** (all mirrored under
+   `ports/_shared/evidence/github-actions-probes/integrateddynamics/`):
+   - 51674825506: fmt parse error (missing `),` in the overlay edit); fixed.
+   - 51675861920: fmt diffs (three function wraps); fixed.
+   - 51678113510: fmt `EXIT:0`; `E0599: no method named players found for &dyn Host` — the
+     readout helper took `&dyn Host`; changed to `&dyn ServerHost` (the type `services.rs` puts
+     `players()` on).
+   - 51682665210: fmt `EXIT:0`, unit **138 passed**, clippy `needless_borrow` on `(&*host)` ->
+     `(*host)`, `EXIT:101`.
+   - 51685625746: ladder green, package identical 281,061 B; e2e failed at BH: `part ... east
+     none` was refused when the state property was already `none` (`the part could not be set`).
+   - 51689983440: ladder + package green; e2e failed at BH placement readback — the old
+     `audio_writer` saved flag survived the new part flag (the port defect fixed above,
+     `clear_saved_part_flags`).
+   - 51694277838: fmt wrap after the helper edit.
+   - 51695170364: ladder green, package identical **281,238 B** sha `d825ec4d…`; e2e failed at
+     F (removing the redstone reader) — my `none` change had short-circuited the state-property
+     write.
+   - 51696486162: identical F failure (same bytes; confirmed regression, not a flake).
+   - 51706653277: F green again (`|| part == Part::None` after always writing the property);
+     e2e failed at BH readback because the harness read `parts` from a stale chat line before
+     issuing `info`; fixed (`info` then `newest 'parts '`).
+4. **Green (generic inversion)** run **51708763933** (push-triggered twin, branch
+   `test/github-actions-integrateddynamics`): jobs `ladder=success e2e=success`; fmt `EXIT:0`;
+   **138 passed, 0 failed**; clippy `EXIT:0` (0 warnings); package ×2 byte-identical **281,238 B**
+   sha256 `864a92ffe91052560edfa88779febc0975861522f6067a3d1d259d9de8d3f956`
+   (`BUILD_CMP=identical`), `CHECK_EXIT=0`, `FITS_EXIT=0`; default e2e **PASS** + `EXIT:0`;
+   inverted `SELFTEST=1` **FAIL** `H: the cable's value is 15, expected 14 (selftest, must fail)`
+   + `EXIT:1`; `SHOT_GATE=PASS` (14 frames).
+5. **Green (BH inversion — primary evidence)** run **51713211432**
+   (`workflow_dispatch -f selftest_name=BH`, same branch bytes): jobs `ladder=success
+   e2e=success`; fmt `EXIT:0`; **138 passed, 0 failed**; clippy `EXIT:0` (0 warnings); package ×2
+   byte-identical **281,238 B** sha256 `864a92ff…`; check/fits `EXIT:0`; default e2e **PASS** +
+   `EXIT:0`; inverted `SELFTEST=BH` **FAIL** `BH (playercount channel): the cable's value is 1,
+   expected 0 (selftest: must fail)` + `EXIT:1`; `SHOT_GATE=PASS` (14 frames).
+
+### In-game proof (slice 60, BH phase)
+
+Hosted default e2e transcript (`run-51713211432/e2e-human.log`, lines 802–812):
+
+```
+== BH: an Extra-Dimensional Reader's playercount aspect reads the server's player count ==
+  held extra-dimensional readers: 1
+  Logic Cable at 197,101,2: none on the east side
+  Logic Cable at 197,101,2: extradimensional_reader on the east side
+  Logic Cable at 197,101,2: value 1; status active
+  Logic Cable at 197,101,2: parts down=none,up=none,north=none,south=none,west=none,east=extradimensional_reader
+  Extra-Dimensional Reader at 197,101,2 (east): aspect playercount
+  Logic Cable at 197,101,2: value 1; status active
+  Logic Cable at 197,101,2: aspects east=playercount
+  Logic Cable at 197,101,2: extradimensional east=playercount:1
+  Integrated Dynamics: unknown aspect (playercount)
+```
+
+(The `extradimensional_reader` is installed on the cable at 197,101,2 by clearing the Audio
+Writer face and writing the saved flag; `extradimensional east=playercount:1` is the exact
+unclamped readout and `value 1; status active` the channel clamp; the `unknown aspect
+(playercount)` line is the `ticktime` refusal naming the carried aspect list.)
+Hosted inverted leg (`run-51713211432/e2e-selftest.log`) ended:
+
+```
+FAIL: BH (playercount channel): the cable's value is 1, expected 0 (selftest: must fail)
+EXIT:1
+```
+
+### Screenshots (run 51713211432)
+
+14 frames captured in the default e2e leg (`SHOT_GATE=PASS`) and read-open against the parsed
+assertions of their phases; the BH frame `extradimensional-reader.png` shows the reader cable
+at 197,101,2 and the chat lines `extradimensional east=playercount:1`, `value 1; status active`,
+`aspects east=playercount`, `parts ... east=extradimensional_reader` and the `ticktime` refusal
+`unknown aspect (playercount)`. Hashes/verdicts recorded as text in
+`ports/_shared/evidence/integrateddynamics/shots-51713211432/slice60-shots-verdict.txt`
+(manifest `shots-51713211432/shots-manifest.txt`; the earlier green run 51708763933 had 14
+frames too, also read-open and deleted); all PNGs deleted locally, 0 residual PNGs.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 14 frame(s), sha256 a6cc5637bea221d64181e3795e7980a8d5d369c4eb374706b8a75cb560d76b59, b524472d8d826834f723ff43cd8cae9d7204a1edda0b8d77a9fcfa1418021523, 26095fc10142c04764339054372bcac67d63a861e7b3f0618311abb885c0b959, 4c8499859e214f0433890b4ca97176a5c05a579f8831cc1cfadc5c0649ebfe33, 9e2235bac63792852698701d482cc198e72ef97a2f2b851b859061bf07d004d5, a67ce5b3a70fabbd4d96969589f2bcddca88434939dd7365e9225de5f336f8c2, 5fad0d3e6ea6fd7e362cdc1cb7f511936ad230b6048ab3c44e94e501e62f0b28, fbfec3d488f5eee743317c2466b8ceea24e247afcfc97d21163432bc57673888, de06ab96c156adcc73b6e7c6a04a826adb703cce013d977b6c57beb3982dbd51, 6a9f2bf2cef01e83bb58de9fa3558e9bfca99ca016a150a59912942df015cbb7, 6bbe4cded662427dbcd631112fb29540467762dae9de7fdbab296b443aef2ef9, 99e0f25638de2fbc93b742175162382fb6cadee87410b7f5ab5607a4c71c988c, cb119ec062c0602f34efb2092fb5e44ed3cf1d49b2cd56f3e95e0cab54c61acf, d68c8e605d2f2d8baecf6e80c364542d9ab7b508979c5cf119eae7ee92aab2e7, verdict recorded, PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); single backend: no other backend tried
+
+## Next slice
+
+**The Extra-Dimensional Reader's `tps` double aspect** (`aspect.integrateddynamics.read.double.extradimensional.tps`,
+"the average number of ticks per second over all worlds"; jar lang key present). Gate first:
+grep the pin's SDK surface for a ticks-per-second / MSPT / tick-rate read (e.g. `host.diagnostics()`,
+`ServerTick` or `level.tick_time`); if absent, record `blocked(no-tps-surface)` with the exact
+greps and stay evidence-only. If present, it fits the existing reader shape with the double
+typed bridge (slice 29's `TypedValue::Double`): place a `part_extradimensional_reader` on a cable
+face, select `aspect <pos> east tps`, read the `info` readout `extradimensional east=tps:<value>`
+through the double typed value path into a touching Variable Store, and assert `SELFTEST=BI`
+demanding a different value fails naming the observed double. The recipe stays uncarried
+(`variable_transformer_input`, gap 1). The remaining `random`/`ticktime`/`players` aspects stay
+unported until a pin surface for server tick statistics / per-player list read exists.

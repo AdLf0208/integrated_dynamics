@@ -82,6 +82,10 @@ pub enum Part {
     /// Saved in the cable's compound like the Audio Reader (the same state
     /// census).
     AudioWriter,
+    /// An Extra-Dimensional Reader: samples a value shared for all dimensions
+    /// (the server's player count) into the channel. Saved in the cable's
+    /// compound like the other extra readers (the same state census).
+    ExtraDimensionalReader,
 }
 
 impl Part {
@@ -104,6 +108,7 @@ impl Part {
             "machine_writer" => Some(Part::MachineWriter),
             "entity_writer" => Some(Part::EntityWriter),
             "audio_writer" => Some(Part::AudioWriter),
+            "extradimensional_reader" => Some(Part::ExtraDimensionalReader),
             _ => None,
         }
     }
@@ -127,14 +132,16 @@ impl Part {
             Part::MachineWriter => "machine_writer",
             Part::EntityWriter => "entity_writer",
             Part::AudioWriter => "audio_writer",
+            Part::ExtraDimensionalReader => "extradimensional_reader",
         }
     }
 
     /// Whether this part lives in the cable's saved compound rather than its
-    /// blockstate: the Machine, Entity, Block, Audio and Network Readers, the
-    /// Effect Writer, the Inventory Writer, the Machine Writer and the Entity
-    /// Writer (the state census in `notes.md` - a seventh state value on six
-    /// faces is over the pin's 65,536-state block limit).
+    /// blockstate: the Machine, Entity, Block, Audio, Network and
+    /// Extra-Dimensional Readers, the Effect Writer, the Inventory Writer, the
+    /// Machine Writer and the Entity Writer (the state census in `notes.md` - a
+    /// seventh state value on six faces is over the pin's 65,536-state block
+    /// limit).
     pub fn saved_in_block_entity(self) -> bool {
         matches!(
             self,
@@ -148,6 +155,7 @@ impl Part {
                 | Part::MachineWriter
                 | Part::EntityWriter
                 | Part::AudioWriter
+                | Part::ExtraDimensionalReader
         )
     }
 }
@@ -333,6 +341,15 @@ impl PartSlots {
             .iter()
             .enumerate()
             .filter(|(_, part)| **part == Part::WorldReader)
+            .map(|(face, _)| face)
+    }
+
+    /// The faces carrying an extra-dimensional reader, in face order.
+    pub fn extra_dimensional_reader_faces(&self) -> impl Iterator<Item = usize> {
+        self.0
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| **part == Part::ExtraDimensionalReader)
             .map(|(face, _)| face)
     }
 }
@@ -1393,6 +1410,54 @@ pub fn network_reading(aspect: NetworkAspect, cables: usize) -> u64 {
 /// integer through the writer's 0..15 clamp.
 #[must_use]
 pub fn network_redstone_level(reading: u64) -> u8 {
+    reading.min(15) as u8
+}
+
+/// An Extra-Dimensional Reader aspect: the part of upstream's
+/// `Aspects.Read.ExtraDimensional` whose value fits this port's one integer
+/// channel and exact `info` readout (`playercount`). The double `tps`, integer
+/// `random`/`ticktime` and list `players` aspects stay unported: the port has
+/// only the server player list, not tick statistics or a typed list source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtraDimensionalAspect {
+    /// `read.integer.extradimensional.playercount`: the server's player count.
+    PlayerCount,
+}
+
+impl ExtraDimensionalAspect {
+    /// Every aspect this slice carries.
+    pub const ALL: [ExtraDimensionalAspect; 1] = [ExtraDimensionalAspect::PlayerCount];
+
+    /// The aspect a saved name selects; `None` for any other name (including
+    /// `none`).
+    pub fn from_name(name: &str) -> Option<ExtraDimensionalAspect> {
+        match name {
+            "playercount" => Some(ExtraDimensionalAspect::PlayerCount),
+            _ => None,
+        }
+    }
+
+    /// The saved name of this aspect (the cable's `aspect_<face>` value).
+    pub fn name(self) -> &'static str {
+        match self {
+            ExtraDimensionalAspect::PlayerCount => "playercount",
+        }
+    }
+}
+
+/// The exact Extra-Dimensional Reader reading: the online server player count
+/// (upstream's `server.getPlayerCount()`), shared by every dimension.
+#[must_use]
+pub fn extra_dimensional_reading(aspect: ExtraDimensionalAspect, players: usize) -> u64 {
+    match aspect {
+        ExtraDimensionalAspect::PlayerCount => players as u64,
+    }
+}
+
+/// The redstone level an exact Extra-Dimensional reading gives a cable
+/// network: the integer through the writer's 0..15 clamp.
+#[must_use]
+pub fn extra_dimensional_redstone_level(reading: u64) -> u8 {
     reading.min(15) as u8
 }
 
@@ -5872,5 +5937,61 @@ mod tests {
         }
         assert_eq!(InventoryDirection::from_name("pull"), None);
         assert_eq!(InventoryDirection::from_name("none"), None);
+    }
+
+    #[test]
+    fn an_extra_dimensional_reader_is_a_known_saved_part() {
+        // Slice 60: the jar's part item is placed on a cable face and kept in
+        // the cable's saved compound like the other extra readers (the state
+        // census in notes.md).
+        assert_eq!(
+            Part::from_name("extradimensional_reader"),
+            Some(Part::ExtraDimensionalReader)
+        );
+        assert_eq!(
+            Part::ExtraDimensionalReader.name(),
+            "extradimensional_reader"
+        );
+        assert!(Part::ExtraDimensionalReader.saved_in_block_entity());
+        let parts = PartSlots::new().with(5, Part::ExtraDimensionalReader);
+        assert_eq!(parts.get(5), Some(Part::ExtraDimensionalReader));
+        assert_eq!(
+            parts.extra_dimensional_reader_faces().collect::<Vec<_>>(),
+            vec![5]
+        );
+    }
+
+    #[test]
+    fn an_extra_dimensional_reader_selects_the_playercount_aspect() {
+        // `read.integer.extradimensional.playercount` is the one integer
+        // aspect that fits this port's channel; every other name is refused.
+        assert_eq!(
+            ExtraDimensionalAspect::from_name("playercount"),
+            Some(ExtraDimensionalAspect::PlayerCount)
+        );
+        assert_eq!(ExtraDimensionalAspect::PlayerCount.name(), "playercount");
+        for aspect in ExtraDimensionalAspect::ALL {
+            assert_eq!(
+                ExtraDimensionalAspect::from_name(aspect.name()),
+                Some(aspect)
+            );
+        }
+        assert_eq!(ExtraDimensionalAspect::from_name("tps"), None);
+        assert_eq!(ExtraDimensionalAspect::from_name("none"), None);
+    }
+
+    #[test]
+    fn a_playercount_reading_is_the_exact_server_count_and_clamps_on_the_wire() {
+        assert_eq!(
+            extra_dimensional_reading(ExtraDimensionalAspect::PlayerCount, 1),
+            1
+        );
+        assert_eq!(
+            extra_dimensional_reading(ExtraDimensionalAspect::PlayerCount, 17),
+            17
+        );
+        assert_eq!(extra_dimensional_redstone_level(1), 1);
+        assert_eq!(extra_dimensional_redstone_level(15), 15);
+        assert_eq!(extra_dimensional_redstone_level(17), 15);
     }
 }

@@ -408,6 +408,9 @@ EXPECT_AUDIO_WRITTEN=${EXPECT_AUDIO_WRITTEN:-7}
 # The sound the Audio Writer's sound aspect plays from the string its touching
 # Variable Store holds; SELFTEST=BG demands the harp sound instead.
 EXPECT_SOUND=${EXPECT_SOUND:-minecraft:block.note_block.bell}
+# The server's online player count read by an Extra-Dimensional Reader's
+# `playercount` aspect (one harness player); SELFTEST=BH demands 0.
+EXPECT_PLAYERCOUNT=${EXPECT_PLAYERCOUNT:-1}
 # The cable count a six-cable line answers: the Network Reader's exact reading.
 EXPECT_CABLES=${EXPECT_CABLES:-6}
 # The Effect Writer's read-back after the Variable Store feeds the cable:
@@ -486,6 +489,7 @@ case "$SELFTEST" in
     BE|be) EXPECT_ENTITY_WRITTEN=4; SELFTEST_PHASE=BE ;; # the frame is at 3 after the write; BE must fail naming the observed 3
     BF|bf) EXPECT_AUDIO_WRITTEN=8; SELFTEST_PHASE=BF ;; # the Audio Writer played harp 7; BF must fail naming the observed 7
     BG|bg) EXPECT_SOUND=minecraft:block.note_block.harp; SELFTEST_PHASE=BG ;; # the store holds the bell sound; BG must fail naming it
+    BH|bh) EXPECT_PLAYERCOUNT=0; SELFTEST_PHASE=BH ;; # one harness player is online; BH must fail naming 1
 esac
 
 [ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL (run launcher-game.sh env <mod>)" >&2; exit 1; }
@@ -990,6 +994,21 @@ audio_written_sound_exact() {
 
 expect_audio_written_sound() { # expect_audio_written_sound EXPECTED LABEL
     [ "$AUDIO_SOUND" = "$1" ] || fail "$2: the written sound is $AUDIO_SOUND, expected $1"
+}
+
+# Extra-Dimensional Reader helpers (slice 60): the `playercount` aspect reads
+# the server's online player count as an exact integer (`east=playercount:1`)
+# beside the channel's 0..15 clamp.
+extra_dim_exact() { # parse `east=playercount:1` from the newest extradimensional line
+    local line
+    line=$(newest 'extradimensional ')
+    ED_COUNT=$(sed -n 's/.*east=playercount:\([0-9][0-9]*\).*/\1/p' <<<"${line:-}")
+    echo "  ${line:-no extradimensional reply}" >&2
+    [ -n "$ED_COUNT" ] || fail "the extradimensional readout did not parse: ${line:-no reply}"
+}
+
+expect_extra_dim() { # expect_extra_dim EXPECTED LABEL
+    [ "$ED_COUNT" = "$1" ] || fail "$2: the exact player count is $ED_COUNT, expected $1"
 }
 
 audio_aspect_select_at() { # audio_aspect_select_at X Y Z FACE NAME LABEL
@@ -4122,6 +4141,62 @@ run() {
         ctl screenshot "$SHOT_DIR/audio-writer-sound.png" \
             || fail "BG: the screenshot leg captured no frame (offscreen)"
         echo "screenshot: audio-writer-sound.png (the sound Audio Writer, the string store and the bell Audio Reader)" >&2
+    fi
+
+    echo "== BH: an Extra-Dimensional Reader's playercount aspect reads the server's player count =="
+    # The jar's part_extradimensional_reader recipe needs variable_transformer_input
+    # (gap 1), so the item is carried and given here, as the other part slices do.
+    ctl give integrateddynamics:part_extradimensional_reader 1 >/dev/null
+    ctl wait 12 >/dev/null
+    local ed_item_count
+    ed_item_count=$(ctl inventory | jq -r '[.. | objects | select((.id // .item // "") | test("part_extradimensional_reader")) | (.count // .n // .amount // empty)] | first // 0')
+    echo "  held extra-dimensional readers: $ed_item_count" >&2
+    [ "$ed_item_count" = "1" ] || fail "BH: held extra-dimensional readers are $ed_item_count, expected 1"
+    # Reuse BF's rig: clear the sound aspect's writer face, then install the
+    # Extra-Dimensional Reader there; no other player-count source is present.
+    part_cmd $XW3 $YW3 $ZW3 east none
+    part_cmd $XW3 $YW3 $ZW3 east extradimensional_reader
+    ctl wait 10 >/dev/null
+    # Read the parts line back through `/integrateddynamics info` (the reply
+    # of the `part` command is not the parts line).
+    info $XW3 $YW3 $ZW3
+    parts=$(newest 'parts ')
+    echo "  $parts" >&2
+    case "$parts" in
+        *"east=extradimensional_reader"*) ;;
+        *) fail "BH: the part command did not place an extra-dimensional reader: ${parts:-no reply}" ;;
+    esac
+    audio_aspect_select_at $XW3 $YW3 $ZW3 east playercount "BH (aspect select)"
+    info $XW3 $YW3 $ZW3
+    expect_value "$EXPECT_PLAYERCOUNT" active "BH (playercount channel)"
+    aspects=$(aspects_reply $XW3 $YW3 $ZW3)
+    echo "  $aspects" >&2
+    case "$aspects" in
+        *"east=playercount"*) ;;
+        *) fail "BH: the aspects line did not report east=playercount: ${aspects:-no reply}" ;;
+    esac
+    extra_dim_exact
+    expect_extra_dim "$EXPECT_PLAYERCOUNT" "BH (playercount exact)"
+    # An uncarried / wrong aspect on this part is refused by name.
+    say "integrateddynamics aspect $XW3 $YW3 $ZW3 east ticktime"
+    ctl wait 12 >/dev/null
+    local ed_refusal
+    ed_refusal=$(newest 'unknown aspect')
+    echo "  ${ed_refusal:-no refusal reply}" >&2
+    case "${ed_refusal:-}" in
+        *"unknown aspect"*) ;;
+        *) fail "BH: an uncarried extra-dimensional aspect was not refused: ${ed_refusal:-no reply}" ;;
+    esac
+    if [ "$SELFTEST" = 0 ]; then
+        ctl command "execute in minecraft:the_end run tp @s $XC3.5 $YW3 $((ZW3 + 2)).5" >/dev/null
+        ctl wait 8 >/dev/null
+        local bh_aim
+        bh_aim=$(ctl look-at-block $XW3 $YW3 $ZW3 south 2>&1) \
+            || fail "BH: cannot aim at the reader cable: $(tr -d '\n' <<<"$bh_aim" | cut -c1-300)"
+        ctl wait 4 >/dev/null
+        ctl screenshot "$SHOT_DIR/extradimensional-reader.png" \
+            || fail "BH: the screenshot leg captured no frame (offscreen)"
+        echo "screenshot: extradimensional-reader.png (the Extra-Dimensional Reader cable and its playercount readout)" >&2
     fi
 
     echo "== slice 2: the World Reader, in a roofed Overworld chamber =="

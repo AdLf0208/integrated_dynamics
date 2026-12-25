@@ -70,6 +70,10 @@ use crate::runtime::energy_insert_amount;
 use crate::runtime::entity_written_rotation;
 // The Audio Writer's sound-aspect rules, imported apart like the effect names.
 use crate::runtime::{AudioWriterAspect, audio_sound_from_input, audio_written_sound};
+// The Extra-Dimensional Reader's aspect and rules, imported apart like the effect names.
+use crate::runtime::{
+    ExtraDimensionalAspect, extra_dimensional_reading, extra_dimensional_redstone_level,
+};
 use mod_api::ItemStack;
 
 /// The cable block entity's saved channel value.
@@ -913,6 +917,27 @@ fn network_aspect(host: &dyn Host, level: LevelRef, pos: Pos, face: usize) -> Ne
 /// the same [`MAX_NETWORK`] safety cap.
 fn network_size_at(host: &dyn Host, level: LevelRef, pos: Pos) -> usize {
     collect_network(pos, |p| is_cable(host, level, p), MAX_NETWORK).len()
+}
+
+/// The aspect of the Extra-Dimensional Reader on `face` of the cable at `pos`:
+/// the saved `aspect_<face>` name, or [`ExtraDimensionalAspect::PlayerCount`]
+/// when a part was placed without one (the part screen is a gap) or an unknown
+/// name was saved.
+fn extra_dimensional_aspect(
+    host: &dyn Host,
+    level: LevelRef,
+    pos: Pos,
+    face: usize,
+) -> ExtraDimensionalAspect {
+    let Some(entity) = host.block_entity(level, pos) else {
+        return ExtraDimensionalAspect::PlayerCount;
+    };
+    let data = Tag::Compound(entity.data(host).unwrap_or_default());
+    match data.get(&aspect_tag(face)) {
+        Some(Tag::String(name)) => ExtraDimensionalAspect::from_name(&name.to_string_lossy())
+            .unwrap_or(ExtraDimensionalAspect::PlayerCount),
+        _ => ExtraDimensionalAspect::PlayerCount,
+    }
 }
 
 /// The aspect of the Effect Writer on `face` of the cable at `pos`: the saved
@@ -2363,6 +2388,13 @@ fn network_tag(face: usize) -> String {
     format!("network_{}", FACE_NAMES[face])
 }
 
+/// The block-entity key an Extra-Dimensional Reader on `face` is saved under
+/// (`extradimensional_down` … `extradimensional_east`, a byte) - the same
+/// encoding and the same state census as the other extra readers.
+fn extra_dimensional_tag(face: usize) -> String {
+    format!("extradimensional_{}", FACE_NAMES[face])
+}
+
 /// The block-entity key an Effect Writer on `face` is saved under
 /// (`effect_down` … `effect_east`, a byte) - the same encoding and the same
 /// state census as the other extra parts.
@@ -2537,6 +2569,31 @@ fn inventory_writer_on_face(host: &dyn Host, level: LevelRef, pos: Pos, face: us
     saved_flag_on(host, level, pos, &inventory_writer_tag(face))
 }
 
+/// Whether the cable at `pos` carries an Extra-Dimensional Reader on `face`
+/// (its saved `extradimensional_<face>` byte; see [`extra_dimensional_tag`]).
+fn extra_dimensional_on_face(host: &dyn Host, level: LevelRef, pos: Pos, face: usize) -> bool {
+    saved_flag_on(host, level, pos, &extra_dimensional_tag(face))
+}
+
+/// The same overlay for the saved Extra-Dimensional Readers: a state part on
+/// the face wins.
+fn with_extra_dimensional_parts(
+    host: &dyn Host,
+    level: LevelRef,
+    pos: Pos,
+    parts: PartSlots,
+) -> PartSlots {
+    let mut effective = parts;
+    for face in 0..FACE_COUNT {
+        if effective.get(face) == Some(Part::None)
+            && extra_dimensional_on_face(host, level, pos, face)
+        {
+            effective = effective.with(face, Part::ExtraDimensionalReader);
+        }
+    }
+    effective
+}
+
 /// The cable's parts with its saved Machine Readers overlaid: a face the
 /// state leaves `none` but the block entity marks `machine_<face>` carries a
 /// Machine Reader (slice 7's encoding). A state part on the face wins, so a
@@ -2689,46 +2746,54 @@ fn with_inventory_writer_parts(
 }
 
 /// The parts of the cable at `pos` including its saved Machine, Entity, Block,
-/// Audio, Network Readers and Effect and Machine Writers, or `None` for another block.
+/// Audio, Network and Extra-Dimensional Readers and Effect and Machine Writers,
+/// or `None` for another block.
 fn parts_effective_at(host: &dyn Host, level: LevelRef, pos: Pos) -> Option<PartSlots> {
     parts_at(host, level, pos).map(|parts| {
-        with_effect_parts(
+        with_extra_dimensional_parts(
             host,
             level,
             pos,
-            with_network_parts(
+            with_effect_parts(
                 host,
                 level,
                 pos,
-                with_audio_parts(
+                with_network_parts(
                     host,
                     level,
                     pos,
-                    with_blockreader_parts(
+                    with_audio_parts(
                         host,
                         level,
                         pos,
-                        with_entity_parts(
+                        with_blockreader_parts(
                             host,
                             level,
                             pos,
-                            with_entity_writer_parts(
+                            with_entity_parts(
                                 host,
                                 level,
                                 pos,
-                                with_machine_parts(
+                                with_entity_writer_parts(
                                     host,
                                     level,
                                     pos,
-                                    with_machine_writer_parts(
+                                    with_machine_parts(
                                         host,
                                         level,
                                         pos,
-                                        with_audio_writer_parts(
+                                        with_machine_writer_parts(
                                             host,
                                             level,
                                             pos,
-                                            with_inventory_writer_parts(host, level, pos, parts),
+                                            with_audio_writer_parts(
+                                                host,
+                                                level,
+                                                pos,
+                                                with_inventory_writer_parts(
+                                                    host, level, pos, parts,
+                                                ),
+                                            ),
                                         ),
                                     ),
                                 ),
@@ -2831,6 +2896,17 @@ fn set_network_flag(
     write_saved_flag(host, level, pos, &network_tag(face), on)
 }
 
+/// Save (or clear) the Extra-Dimensional Reader flag on a cable face.
+fn set_extra_dimensional_flag(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    face: usize,
+    on: bool,
+) -> bool {
+    write_saved_flag(host, level, pos, &extra_dimensional_tag(face), on)
+}
+
 /// Save (or clear) the Effect Writer flag on a cable face.
 fn set_effect_flag(
     host: &mut dyn ServerHost,
@@ -2874,7 +2950,29 @@ fn set_saved_part_flag(
         Part::MachineWriter => set_machine_writer_flag(host, level, pos, face, on),
         Part::EntityWriter => set_entity_writer_flag(host, level, pos, face, on),
         Part::AudioWriter => set_audio_writer_flag(host, level, pos, face, on),
+        Part::ExtraDimensionalReader => set_extra_dimensional_flag(host, level, pos, face, on),
         _ => false,
+    }
+}
+
+/// Clear every saved part flag on `face` of the cable at `pos`. A face holds
+/// one part, so replacing any saved-flag part (including clearing the face to
+/// `none`) must clear the whole flag set before the new flag is written.
+fn clear_saved_part_flags(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, face: usize) {
+    for clear in [
+        set_machine_flag,
+        set_machine_writer_flag,
+        set_entity_flag,
+        set_entity_writer_flag,
+        set_blockreader_flag,
+        set_audio_flag,
+        set_audio_writer_flag,
+        set_network_flag,
+        set_extra_dimensional_flag,
+        set_effect_flag,
+        set_inventory_writer_flag,
+    ] {
+        let _ = clear(host, level, pos, face, false);
     }
 }
 
@@ -3395,6 +3493,16 @@ pub(crate) fn on_level_tick_post(host: &mut dyn ServerHost, level: LevelRef) {
                     let reading = network_reading(aspect, network.len());
                     readings.push(i32::from(network_redstone_level(reading)));
                 }
+                // An extra-dimensional reader samples a value shared for all
+                // dimensions (upstream's `getPlayerCount()` on the server):
+                // the online player count, exact in `info` and clamped to the
+                // one integer channel here.
+                for face in parts.extra_dimensional_reader_faces() {
+                    let aspect = extra_dimensional_aspect(&*host, level, pos, face);
+                    let players = (*host).players().server_players().len();
+                    let reading = extra_dimensional_reading(aspect, players);
+                    readings.push(i32::from(extra_dimensional_redstone_level(reading)));
+                }
             }
             (network, readings, carried)
         };
@@ -3617,6 +3725,7 @@ pub(crate) fn on_use_item_on(
         crate::INVENTORY_WRITER => Part::InventoryWriter,
         crate::MACHINE_WRITER => Part::MachineWriter,
         crate::ENTITY_WRITER => Part::EntityWriter,
+        crate::EXTRA_DIMENSIONAL_READER => Part::ExtraDimensionalReader,
         _ => return None,
     };
     let face = face_of_normal(click.hit.face)?;
@@ -3928,6 +4037,13 @@ pub(crate) fn on_run_mod_command(
                     &format!("Logic Cable at {x},{y},{z}: effects {effects}"),
                 );
             }
+            let extra_dimensional = extradimensional_line(host, level, pos, parts);
+            if !extra_dimensional.is_empty() {
+                reply(
+                    host,
+                    &format!("Logic Cable at {x},{y},{z}: extradimensional {extra_dimensional}"),
+                );
+            }
         }
         "part" => {
             let Some(face) = word(invocation, "face")
@@ -3942,7 +4058,7 @@ pub(crate) fn on_run_mod_command(
             let Some(part) = word(invocation, "part").and_then(Part::from_name) else {
                 reply(
                     host,
-                    "Integrated Dynamics: unknown part (none|reader|writer|world_reader|inventory_reader|fluid_reader|machine_reader|entity_reader|block_reader|audio_reader|audio_writer|network_reader|effect_writer|inventory_writer|machine_writer|entity_writer)",
+                    "Integrated Dynamics: unknown part (none|reader|writer|world_reader|inventory_reader|fluid_reader|machine_reader|entity_reader|block_reader|audio_reader|audio_writer|network_reader|effect_writer|inventory_writer|machine_writer|entity_writer|extradimensional_reader)",
                 );
                 return Flow::Cancel;
             };
@@ -3981,6 +4097,7 @@ pub(crate) fn on_run_mod_command(
                 // `entity_tag`/`blockreader_tag`/`audio_tag`/`network_tag`):
                 // clear the face's state part, then set its saved flag.
                 let _ = host.set_block_property(pos, &face_property(face), Part::None.name());
+                clear_saved_part_flags(host, level, pos, face);
                 if set_saved_part_flag(host, level, pos, part, face, true) {
                     set_aspect(host, level, pos, face, "none");
                     let [x, y, z] = pos;
@@ -3997,19 +4114,14 @@ pub(crate) fn on_run_mod_command(
                 }
                 return Flow::Cancel;
             }
-            if host.set_block_property(pos, &face_property(face), part.name()) {
-                // Any other part (or none) on the face replaces a saved
-                // Machine, Entity, Block or Audio Reader there.
-                let _ = set_machine_flag(host, level, pos, face, false);
-                let _ = set_entity_flag(host, level, pos, face, false);
-                let _ = set_blockreader_flag(host, level, pos, face, false);
-                let _ = set_audio_flag(host, level, pos, face, false);
-                let _ = set_network_flag(host, level, pos, face, false);
-                let _ = set_effect_flag(host, level, pos, face, false);
-                let _ = set_inventory_writer_flag(host, level, pos, face, false);
-                let _ = set_machine_writer_flag(host, level, pos, face, false);
-                let _ = set_entity_writer_flag(host, level, pos, face, false);
-                let _ = set_audio_writer_flag(host, level, pos, face, false);
+            // `none` clears the face even when its state property is already
+            // `none` (the engine reports no change in that case).
+            let set = host.set_block_property(pos, &face_property(face), part.name())
+                || part == Part::None;
+            if set {
+                // Any other part (or none) on the face replaces every saved
+                // part flag there.
+                clear_saved_part_flags(host, level, pos, face);
                 // A face that changes part starts without an aspect, so a world reader placed
                 // later reads its default rather than a stale selection.
                 set_aspect(host, level, pos, face, "none");
@@ -4387,6 +4499,54 @@ pub(crate) fn on_run_mod_command(
                         host,
                         &format!(
                             "Network Reader at {x},{y},{z} ({}): aspect {}",
+                            FACE_NAMES[face],
+                            aspect.name()
+                        ),
+                    );
+                } else {
+                    reply(host, "Integrated Dynamics: the aspect could not be set.");
+                }
+                return Flow::Cancel;
+            }
+            // An Extra-Dimensional Reader's aspect names are its own
+            // (`playercount`); selecting one goes through the same
+            // operator-only harness path as the other readers', and an unknown
+            // name is refused by name.
+            if face_parts.is_some_and(|parts| parts.get(face) == Some(Part::ExtraDimensionalReader))
+            {
+                let Some(aspect) =
+                    word(invocation, "aspect").and_then(ExtraDimensionalAspect::from_name)
+                else {
+                    let names: Vec<&str> = ExtraDimensionalAspect::ALL
+                        .iter()
+                        .map(|aspect| aspect.name())
+                        .collect();
+                    reply(
+                        host,
+                        &format!("Integrated Dynamics: unknown aspect ({})", names.join("|")),
+                    );
+                    return Flow::Cancel;
+                };
+                if event.source.permission().level() < 2 {
+                    reply(
+                        host,
+                        "Integrated Dynamics: /integrateddynamics aspect needs operator permission.",
+                    );
+                    return Flow::Cancel;
+                }
+                if dimension != host.dimension() {
+                    reply(
+                        host,
+                        "Integrated Dynamics: run this command in the cable's dimension.",
+                    );
+                    return Flow::Cancel;
+                }
+                let [x, y, z] = pos;
+                if set_aspect(host, level, pos, face, aspect.name()) {
+                    reply(
+                        host,
+                        &format!(
+                            "Extra-Dimensional Reader at {x},{y},{z} ({}): aspect {}",
                             FACE_NAMES[face],
                             aspect.name()
                         ),
@@ -5270,6 +5430,13 @@ fn aspects_line(host: &dyn Host, level: LevelRef, pos: Pos, parts: PartSlots) ->
             effect_aspect(host, level, pos, face).name()
         )
     });
+    let extra_dimensional = parts.extra_dimensional_reader_faces().map(|face| {
+        format!(
+            "{}={}",
+            FACE_NAMES[face],
+            extra_dimensional_aspect(host, level, pos, face).name()
+        )
+    });
     world
         .chain(inventory)
         .chain(fluid)
@@ -5279,6 +5446,7 @@ fn aspects_line(host: &dyn Host, level: LevelRef, pos: Pos, parts: PartSlots) ->
         .chain(audio)
         .chain(network)
         .chain(effect)
+        .chain(extra_dimensional)
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -5514,6 +5682,32 @@ fn networks_line(host: &dyn Host, level: LevelRef, pos: Pos, parts: PartSlots) -
                 FACE_NAMES[face],
                 aspect.name(),
                 network_reading(aspect, count)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The Extra-Dimensional Readers' exact readings on a cable as
+/// `east=playercount:1` (the aspect name and the server's online player count -
+/// the channel value above is the same reading clamped to 0..15); empty when
+/// the cable has none.
+fn extradimensional_line(
+    host: &dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    parts: PartSlots,
+) -> String {
+    let players = host.players().server_players().len();
+    parts
+        .extra_dimensional_reader_faces()
+        .map(|face| {
+            let aspect = extra_dimensional_aspect(host, level, pos, face);
+            format!(
+                "{}={}:{}",
+                FACE_NAMES[face],
+                aspect.name(),
+                extra_dimensional_reading(aspect, players)
             )
         })
         .collect::<Vec<_>>()

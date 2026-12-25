@@ -75,6 +75,9 @@ pub(crate) const EFFECT_WRITER: &str = "integrateddynamics:part_effect_writer";
 /// The Inventory Writer part item.
 pub(crate) const INVENTORY_WRITER: &str = "integrateddynamics:part_inventory_writer";
 
+/// The Extra-Dimensional Reader part item.
+pub(crate) const EXTRA_DIMENSIONAL_READER: &str = "integrateddynamics:part_extradimensional_reader";
+
 /// The Energy Battery block (and its item): the energy store a Machine
 /// Reader faces.
 pub(crate) const BATTERY: &str = "integrateddynamics:energy_battery";
