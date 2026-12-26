@@ -1414,25 +1414,34 @@ pub fn network_redstone_level(reading: u64) -> u8 {
 }
 
 /// An Extra-Dimensional Reader aspect: the part of upstream's
-/// `Aspects.Read.ExtraDimensional` whose value fits this port's one integer
-/// channel and exact `info` readout (`playercount`). The double `tps`, integer
-/// `random`/`ticktime` and list `players` aspects stay unported: the port has
-/// only the server player list, not tick statistics or a typed list source.
+/// `Aspects.Read.ExtraDimensional` this port carries. The integer `playercount`
+/// reads the server's online player count through the 0..15 channel and exact
+/// `info` readout; the double `tps` reads the server's ticks per second
+/// (`ConfigServerHost::tick_stats`) into the touching Variable Store's double
+/// typed value and exact `info` readout. The integer `random`/`ticktime` and
+/// list `players` aspects stay unported: the port has no server RNG read or
+/// typed per-player list source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExtraDimensionalAspect {
     /// `read.integer.extradimensional.playercount`: the server's player count.
     PlayerCount,
+    /// `read.double.extradimensional.tps`: the server's ticks per second.
+    Tps,
 }
 
 impl ExtraDimensionalAspect {
     /// Every aspect this slice carries.
-    pub const ALL: [ExtraDimensionalAspect; 1] = [ExtraDimensionalAspect::PlayerCount];
+    pub const ALL: [ExtraDimensionalAspect; 2] = [
+        ExtraDimensionalAspect::PlayerCount,
+        ExtraDimensionalAspect::Tps,
+    ];
 
     /// The aspect a saved name selects; `None` for any other name (including
     /// `none`).
     pub fn from_name(name: &str) -> Option<ExtraDimensionalAspect> {
         match name {
             "playercount" => Some(ExtraDimensionalAspect::PlayerCount),
+            "tps" => Some(ExtraDimensionalAspect::Tps),
             _ => None,
         }
     }
@@ -1441,16 +1450,19 @@ impl ExtraDimensionalAspect {
     pub fn name(self) -> &'static str {
         match self {
             ExtraDimensionalAspect::PlayerCount => "playercount",
+            ExtraDimensionalAspect::Tps => "tps",
         }
     }
 }
 
-/// The exact Extra-Dimensional Reader reading: the online server player count
-/// (upstream's `server.getPlayerCount()`), shared by every dimension.
+/// The exact Extra-Dimensional Reader integer reading: the online server player
+/// count (upstream's `server.getPlayerCount()`), shared by every dimension. The
+/// double `tps` has no integer channel reading (`0`).
 #[must_use]
 pub fn extra_dimensional_reading(aspect: ExtraDimensionalAspect, players: usize) -> u64 {
     match aspect {
         ExtraDimensionalAspect::PlayerCount => players as u64,
+        ExtraDimensionalAspect::Tps => 0,
     }
 }
 
@@ -1459,6 +1471,23 @@ pub fn extra_dimensional_reading(aspect: ExtraDimensionalAspect, players: usize)
 #[must_use]
 pub fn extra_dimensional_redstone_level(reading: u64) -> u8 {
     reading.min(15) as u8
+}
+
+/// The server's ticks per second as the Extra-Dimensional Reader's `tps`
+/// aspect reports it (upstream's `AspectReadDoubleExtraDimensionalTps`, "the
+/// average number of ticks per second over all worlds"): the pin's
+/// `ConfigServerHost::tick_stats()` gives the server's tick rate and the
+/// average milliseconds a tick took lately, and the ticks a second it keeps up
+/// is the rate, or `1000 / mspt` when that is lower. With no tick recorded yet
+/// (`mspt <= 0`) the rate stands.
+#[must_use]
+pub fn extra_dimensional_tps(rate: f32, mspt: f64) -> f64 {
+    let rate = f64::from(rate);
+    if mspt > 0.0 && mspt.is_finite() {
+        rate.min(1000.0 / mspt)
+    } else {
+        rate
+    }
 }
 
 /// An Effect Writer aspect: the potion effect the writer applies to the living
@@ -5962,21 +5991,28 @@ mod tests {
     }
 
     #[test]
-    fn an_extra_dimensional_reader_selects_the_playercount_aspect() {
-        // `read.integer.extradimensional.playercount` is the one integer
-        // aspect that fits this port's channel; every other name is refused.
+    fn an_extra_dimensional_reader_selects_the_playercount_and_tps_aspects() {
+        // `read.integer.extradimensional.playercount` and
+        // `read.double.extradimensional.tps` are the two aspects this slice
+        // carries; every other name is refused.
         assert_eq!(
             ExtraDimensionalAspect::from_name("playercount"),
             Some(ExtraDimensionalAspect::PlayerCount)
         );
         assert_eq!(ExtraDimensionalAspect::PlayerCount.name(), "playercount");
+        assert_eq!(
+            ExtraDimensionalAspect::from_name("tps"),
+            Some(ExtraDimensionalAspect::Tps)
+        );
+        assert_eq!(ExtraDimensionalAspect::Tps.name(), "tps");
         for aspect in ExtraDimensionalAspect::ALL {
             assert_eq!(
                 ExtraDimensionalAspect::from_name(aspect.name()),
                 Some(aspect)
             );
         }
-        assert_eq!(ExtraDimensionalAspect::from_name("tps"), None);
+        assert_eq!(ExtraDimensionalAspect::from_name("ticktime"), None);
+        assert_eq!(ExtraDimensionalAspect::from_name("random"), None);
         assert_eq!(ExtraDimensionalAspect::from_name("none"), None);
     }
 
@@ -5993,5 +6029,34 @@ mod tests {
         assert_eq!(extra_dimensional_redstone_level(1), 1);
         assert_eq!(extra_dimensional_redstone_level(15), 15);
         assert_eq!(extra_dimensional_redstone_level(17), 15);
+    }
+
+    #[test]
+    fn tps_is_the_lower_of_the_tick_rate_and_a_thousand_over_mspt() {
+        // The server keeps up its configured rate while a tick is faster than
+        // the rate allows (20 TPS at 50 mspt or less), and falls to 1000/mspt
+        // when ticks take longer; no tick recorded yet leaves the rate.
+        assert_eq!(extra_dimensional_tps(20.0, 50.0), 20.0);
+        assert_eq!(extra_dimensional_tps(20.0, 25.0), 20.0);
+        assert_eq!(extra_dimensional_tps(20.0, 100.0), 10.0);
+        assert_eq!(extra_dimensional_tps(30.0, 25.0), 30.0);
+        assert_eq!(extra_dimensional_tps(20.0, 0.0), 20.0);
+        assert_eq!(extra_dimensional_tps(20.0, 40.0), 20.0);
+    }
+
+    #[test]
+    fn a_tps_reading_is_a_double_with_no_channel_level() {
+        let tps = extra_dimensional_tps(20.0, 100.0);
+        let value = TypedValue::Double(tps.to_bits());
+        assert_eq!(value.exact_string(), "double:10");
+        assert_eq!(value.redstone_level(), 0);
+        assert_eq!(extra_dimensional_reading(ExtraDimensionalAspect::Tps, 1), 0);
+        assert_eq!(
+            extra_dimensional_redstone_level(extra_dimensional_reading(
+                ExtraDimensionalAspect::Tps,
+                1
+            )),
+            0
+        );
     }
 }

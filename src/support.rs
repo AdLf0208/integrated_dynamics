@@ -73,6 +73,7 @@ use crate::runtime::{AudioWriterAspect, audio_sound_from_input, audio_written_so
 // The Extra-Dimensional Reader's aspect and rules, imported apart like the effect names.
 use crate::runtime::{
     ExtraDimensionalAspect, extra_dimensional_reading, extra_dimensional_redstone_level,
+    extra_dimensional_tps,
 };
 use mod_api::ItemStack;
 
@@ -3496,12 +3497,21 @@ pub(crate) fn on_level_tick_post(host: &mut dyn ServerHost, level: LevelRef) {
                 // An extra-dimensional reader samples a value shared for all
                 // dimensions (upstream's `getPlayerCount()` on the server):
                 // the online player count, exact in `info` and clamped to the
-                // one integer channel here.
+                // one integer channel here. The double `tps` aspect has no
+                // redstone level; its exact ticks per second is the network's
+                // carried double typed value, written into the touching
+                // stores below, like a World Reader's long/integer.
                 for face in parts.extra_dimensional_reader_faces() {
                     let aspect = extra_dimensional_aspect(&*host, level, pos, face);
                     let players = (*host).players().server_players().len();
                     let reading = extra_dimensional_reading(aspect, players);
                     readings.push(i32::from(extra_dimensional_redstone_level(reading)));
+                    if carried.is_none() && aspect == ExtraDimensionalAspect::Tps {
+                        let (rate, mspt) = (*host).tick_stats();
+                        carried = Some(TypedValue::Double(
+                            extra_dimensional_tps(rate, mspt).to_bits(),
+                        ));
+                    }
                 }
             }
             (network, readings, carried)
@@ -5689,9 +5699,10 @@ fn networks_line(host: &dyn Host, level: LevelRef, pos: Pos, parts: PartSlots) -
 }
 
 /// The Extra-Dimensional Readers' exact readings on a cable as
-/// `east=playercount:1` (the aspect name and the server's online player count -
-/// the channel value above is the same reading clamped to 0..15); empty when
-/// the cable has none.
+/// `east=playercount:1` or `east=tps:20` (the aspect name and its exact,
+/// unclamped reading - the channel value above is the integer reading clamped
+/// to 0..15 and the double `tps` has no channel level); empty when the cable
+/// has none.
 fn extradimensional_line(
     host: &dyn ServerHost,
     level: LevelRef,
@@ -5699,16 +5710,18 @@ fn extradimensional_line(
     parts: PartSlots,
 ) -> String {
     let players = host.players().server_players().len();
+    let (rate, mspt) = host.tick_stats();
     parts
         .extra_dimensional_reader_faces()
         .map(|face| {
             let aspect = extra_dimensional_aspect(host, level, pos, face);
-            format!(
-                "{}={}:{}",
-                FACE_NAMES[face],
-                aspect.name(),
-                extra_dimensional_reading(aspect, players)
-            )
+            let shown = match aspect {
+                ExtraDimensionalAspect::PlayerCount => {
+                    extra_dimensional_reading(aspect, players).to_string()
+                }
+                ExtraDimensionalAspect::Tps => extra_dimensional_tps(rate, mspt).to_string(),
+            };
+            format!("{}={}:{}", FACE_NAMES[face], aspect.name(), shown)
         })
         .collect::<Vec<_>>()
         .join(",")

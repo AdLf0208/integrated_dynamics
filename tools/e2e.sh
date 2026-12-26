@@ -330,6 +330,10 @@
 # the bell sound and the writer's sound aspect plays it, the run demands the
 # harp sound): the per-part typed-channel assertion must FAIL naming the
 # observed bell id.
+# SELFTEST=BI flips phase BI's expected tps double (the Extra-Dimensional
+# Reader's tps aspect carries the server's live ticks per second into the
+# touching Variable Store, the run demands double:0): the double assertion
+# must FAIL naming the observed double.
 set -Eeuo pipefail
 export LC_ALL=C
 [ -z "${ID_DEBUG:-}" ] || set -x
@@ -337,8 +341,8 @@ export LC_ALL=C
 SELFTEST=${SELFTEST:-0}
 KEEP=${KEEP:-0}
 
-CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
-PORT=$CLONE/ports/integrateddynamics
+CLONE=${CLONE:-$PWD}
+PORT=${PORT:-$CLONE}
 PIN_BIN=$CLONE/ports/_shared/bin/horizon-ee172b7
 CTL=${CTL:-$PIN_BIN/horizon-ctl}
 BIN_ROOT=${HORIZON_TARGET_DIR:-$PORT/target/horizon-cargo}
@@ -411,6 +415,11 @@ EXPECT_SOUND=${EXPECT_SOUND:-minecraft:block.note_block.bell}
 # The server's online player count read by an Extra-Dimensional Reader's
 # `playercount` aspect (one harness player); SELFTEST=BH demands 0.
 EXPECT_PLAYERCOUNT=${EXPECT_PLAYERCOUNT:-1}
+# The server's ticks per second read by an Extra-Dimensional Reader's `tps`
+# double aspect: empty follows the live readout (the exact stored double must
+# match the info readout); SELFTEST=BI demands 0 so the assertion must fail
+# naming the observed double.
+EXPECT_TPS=${EXPECT_TPS:-}
 # The cable count a six-cable line answers: the Network Reader's exact reading.
 EXPECT_CABLES=${EXPECT_CABLES:-6}
 # The Effect Writer's read-back after the Variable Store feeds the cable:
@@ -490,6 +499,7 @@ case "$SELFTEST" in
     BF|bf) EXPECT_AUDIO_WRITTEN=8; SELFTEST_PHASE=BF ;; # the Audio Writer played harp 7; BF must fail naming the observed 7
     BG|bg) EXPECT_SOUND=minecraft:block.note_block.harp; SELFTEST_PHASE=BG ;; # the store holds the bell sound; BG must fail naming it
     BH|bh) EXPECT_PLAYERCOUNT=0; SELFTEST_PHASE=BH ;; # one harness player is online; BH must fail naming 1
+    BI|bi) EXPECT_TPS=0; SELFTEST_PHASE=BI ;; # the server reports its live tps; BI must fail naming the observed double
 esac
 
 [ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL (run launcher-game.sh env <mod>)" >&2; exit 1; }
@@ -1009,6 +1019,17 @@ extra_dim_exact() { # parse `east=playercount:1` from the newest extradimensiona
 
 expect_extra_dim() { # expect_extra_dim EXPECTED LABEL
     [ "$ED_COUNT" = "$1" ] || fail "$2: the exact player count is $ED_COUNT, expected $1"
+}
+
+# The Extra-Dimensional Reader's `tps` double aspect (slice 61): the exact
+# ticks-per-second readout `east=tps:20` beside the double typed value carried
+# into the touching Variable Store (`double:20`).
+extra_dim_tps_exact() { # parse `east=tps:20` from the newest extradimensional line
+    local line
+    line=$(newest 'extradimensional ')
+    ED_TPS=$(sed -n 's/.*east=tps:\([0-9][0-9.]*\).*/\1/p' <<<"${line:-}")
+    echo "  ${line:-no extradimensional reply}" >&2
+    [ -n "$ED_TPS" ] || fail "the extradimensional tps readout did not parse: ${line:-no reply}"
 }
 
 audio_aspect_select_at() { # audio_aspect_select_at X Y Z FACE NAME LABEL
@@ -4199,6 +4220,55 @@ run() {
         echo "screenshot: extradimensional-reader.png (the Extra-Dimensional Reader cable and its playercount readout)" >&2
     fi
 
+    echo "== BI: an Extra-Dimensional Reader's tps double aspect reads the server's ticks per second =="
+    # Reuses BF/BG/BH's rig: the Variable Store at XS3 touches the cable at XW3
+    # whose east face holds the Extra-Dimensional Reader. The `tps` aspect is a
+    # double with no redstone level (channel 0), carried into the touching store
+    # as `double:<value>`; the `info` readout is `east=tps:<value>`. SELFTEST=BI
+    # demands double:0 while the server reports its live tps, so the assertion
+    # must fail naming the observed double.
+    audio_aspect_select_at $XW3 $YW3 $ZW3 east tps "BI (aspect select)"
+    ctl wait 12 >/dev/null
+    info $XW3 $YW3 $ZW3
+    expect_value 0 inactive "BI (tps channel)"
+    aspects=$(aspects_reply $XW3 $YW3 $ZW3)
+    echo "  $aspects" >&2
+    case "$aspects" in
+        *"east=tps"*) ;;
+        *) fail "BI: the aspects line did not report east=tps: ${aspects:-no reply}" ;;
+    esac
+    extra_dim_tps_exact
+    # The reported tps is the lower of the tick rate and 1000/mspt: positive
+    # and never above the default 20 TPS rate.
+    awk -v v="$ED_TPS" 'BEGIN { exit !(v > 0 && v <= 20) }' \
+        || fail "BI (tps range): the reported tps $ED_TPS is outside (0, 20]"
+    ctl wait 12 >/dev/null
+    world_store_info $XS3 $YW3 $ZW3
+    local bi_expected="${EXPECT_TPS:-$ED_TPS}"
+    [ "$VAR_EXACT" = "double:$bi_expected" ] \
+        || fail "BI (tps exact): the stored variable is $VAR_EXACT, expected double:$bi_expected (info readout east=tps:$ED_TPS)"
+    # The uncarried random aspect is refused by name (tps is now carried).
+    say "integrateddynamics aspect $XW3 $YW3 $ZW3 east random"
+    ctl wait 12 >/dev/null
+    local bi_refusal
+    bi_refusal=$(newest 'unknown aspect')
+    echo "  ${bi_refusal:-no refusal reply}" >&2
+    case "${bi_refusal:-}" in
+        *"unknown aspect"*) ;;
+        *) fail "BI: an uncarried extra-dimensional aspect was not refused: ${bi_refusal:-no reply}" ;;
+    esac
+    if [ "$SELFTEST" = 0 ]; then
+        ctl command "execute in minecraft:the_end run tp @s $XC3.5 $YW3 $((ZW3 + 2)).5" >/dev/null
+        ctl wait 8 >/dev/null
+        local bi_aim
+        bi_aim=$(ctl look-at-block $XW3 $YW3 $ZW3 south 2>&1) \
+            || fail "BI: cannot aim at the reader cable: $(tr -d '\n' <<<"$bi_aim" | cut -c1-300)"
+        ctl wait 4 >/dev/null
+        ctl screenshot "$SHOT_DIR/extradimensional-tps.png" \
+            || fail "BI: the screenshot leg captured no frame (offscreen)"
+        echo "screenshot: extradimensional-tps.png (the Extra-Dimensional Reader cable and its tps readout)" >&2
+    fi
+
     echo "== slice 2: the World Reader, in a roofed Overworld chamber =="
     world_arena
     world_scene
@@ -4637,4 +4707,4 @@ run() {
 launch
 run
 
-echo "PASS: a Redstone Reader and a World Reader fed a Logic Cable network and a Redstone Writer emitted the strongest reading; a Redstone Reader fed a cable network lit a lamp at level ${EXPECT_A}; the World Reader read light ${EXPECT_WORLD_LIGHT}, rain/clear/thunder, day and night, a placed world-reader item and its default aspect, and the two refusals; a Variable Card in a Variable Store held integer:$EXPECT_TYPED exact through the cable network (probe $EXPECT_TYPED), integer 42 exact with the channel clamped to 15, boolean true/false exact, a negative integer exact, the two typed refusals, and long:$EXPECT_LONG exact with the channel clamped to 15 (probe 15), i64-max long exact, a negative long exact with channel 0, and an overflowing long refused with the stored value unchanged; an Inventory Reader counted a chest exact (empty 0, ${EXPECT_INV} items at the cable and probe, 25 items exact with the channel clamped to 15, cleared 0), placed by right-click, with its aspect selected and an uncarried aspect refused; a Fluid Reader read a water cauldron exact (empty 0, ${EXPECT_FLUID} mB at level 1 and 1000 mB at level 3 with the channel/probe clamped to 15, emptied 0), placed by right-click, with its aspect selected and an uncarried aspect refused; a Machine Reader read an Energy Battery exact (empty 0, charged ${EXPECT_ENERGY} FE with the channel/probe clamped to 15, over-capacity clamped to 1000000), placed by right-click, with its aspect selected and an uncarried aspect refused; a Machine Reader read a Coal Generator exact (unfuelled 0, one coal burned 20 FE/tick to ${EXPECT_GEN} FE with the channel/probe clamped to 15, the fuel refusals leaving 32000 unchanged), and right-clicking it with coal fuelled it; the crystalized chorus family placed and read back exact with its chunk held ${EXPECT_CHORUS_CHUNK}x; the liquid chorus chain squeezed one popped chorus fruit and one proto chorus into ${EXPECT_CHORUS_MB} mB exact at a facing Fluid Reader, refused a second squeeze and an unknown item, and dried 1000 mB over 300 ticks into one crystalized chorus block with the proto chorus and liquid chorus bucket held x1; a string typed value held $EXPECT_STRING exact with the cable channel and writer probe at 0, and a type refusal and a value refusal each left the stored string unchanged; a list typed value held $EXPECT_LIST exact with the cable channel and writer probe at 0, and a malformed element and a type refusal each left the stored list unchanged; the mechanical squeezer ran the jar's proto and fruit chorus recipes into liquid chorus ($EXPECT_MECH_CHORUS_MB then 250 mB exact at a facing Fluid Reader, 2 chorus chunks from the fruit and none from the proto) with a menril log held in the chorus tank and a second item type and an unknown item refused, and the mechanical drying basin dried 1000 mB over 30 powered ticks into one crystalized chorus block; a Block Reader placed by its item read its target's posx/posy/posz/light/block exact (glowstone light 15 and block 15, stone light 0 with the coordinates unchanged, air block 0) with the channel clamped to 15/0, its aspects selected, and an uncarried block aspect refused; a Block Reader's string aspects carried into a touching Variable Store: the dimension aspect made the store read $EXPECT_DIMENSION exact while the cable channel stayed 0, and the biome aspect followed the target's biome exactly (plains then desert) at channel 0; a World Reader's time long aspect carried into a touching Variable Store: the reader's own channel contribution stayed 0, the store read long:$EXPECT_WORLD_TIME exact at noon and long:18000 at midnight, and the store's clamped long drove the channel to 15; the totaltime aspect read the exact game time, and after the day time was set to half of it the time aspect read that exact while totaltime stayed at least the day time; a World Reader's daytime integer aspect carried into the touching store: integer:$EXPECT_WORLD_DAYTIME exact at day time 1000 with the cable channel at 15 (the clamp), then integer:18000 exact at day time 18000 with the channel at 15; a redstone-powered Energy Battery exported exactly one tick's rate (2000 FE at the default capacity) into a neighbour battery with exactly one tick of room (source 500000 -> 498000, receiver 998000 -> 1000000), stopped when the redstone block was removed, left an unpowered control at 500000, and drained its remainder exactly into a fresh receiver (source 0, receiver 498000); a broken charged Energy Battery kept $EXPECT_RESTORE FE on its item and restored it when placed, an empty battery and a fresh item placed by the same cycle both read 0 (the control), and a doctored 2000000 payload clamped to 1000000; an Audio Reader on a cable facing a note block read -1 with channel 0 before any play, harp 12 exact with channel/probe 12 and the lamp lit once the note block played 12, snare 5 on its own aspect while harp kept 12, harp $EXPECT_AUDIO after a second harp play (newest wins), bell -1 with channel 0, and an unknown instrument refused; a Network Reader on a cable of a six-cable line read cables:$EXPECT_CABLES exact with the channel at $EXPECT_CABLES, cables:$((EXPECT_CABLES - 1)) exact after one cable broke (the differential), and cables:17 exact with the channel clamped to 15 on a longer line; an Effect Writer on a cable applied its speed aspect to the cow on its face - speed:absent at channel 0 with the read-back false, and a live speed duration read back after a touching Variable Store fed channel 1 - with an uncarried effect aspect refused; an Inventory Writer on a cable kept the chest on its face at the cable channel's count of the carried menril chunk - inserted:0 at channel 0 with the independent Inventory Reader at 0, inserted:$EXPECT_INSERTED and the reader at $EXPECT_INSERTED after a touching Variable Store fed 3, and inserted:15 with the channel clamped to 15 - all through the pin's ITEMS handler; an Inventory Writer in the extract direction pulled the channel's count out of the chest on its face - extracted:0 at channel 0 with the independent reader at 5, extracted:$EXPECT_EXTRACTED and the reader at 3 after a touching Variable Store fed 2, a refilled chest left at 5 while the channel was unchanged (the one-shot), and an unknown direction refused by name; an Inventory Writer with its slot selector on slot 1 pulled exactly the channel's count from slot 1 of a chest holding 5 in slot 0 and 4 in slot 1 (extracted:$EXPECT_EXTRACTED_SLOT, the independent reader 9 -> 7 -> slot 0's 5 once slot 1 was cleared), and an unknown slot selector was refused by name; an Inventory Writer with its slot selector on slot 1 inserted exactly the channel's count into slot 1 of a chest holding 3 in slot 0 (inserted:$EXPECT_INSERTED_SLOT, the independent reader 3 -> 8 -> slot 0's 3 once slot 1 was cleared); a Machine Writer on a cable topped an Energy Battery up to the channel through the pin's ENERGY handler - inserted:0 and battery 0 at channel 0, inserted:$EXPECT_INSERTED_ENERGY and the battery at $EXPECT_INSERTED_ENERGY after a touching Variable Store fed 5, and inserted:10 with the battery at 10 after it fed 10; an Entity Writer on a cable turned the item frames in the block on its face to the channel's rotation through the pin's set_item_frame_rotation - written:0 and the independent Entity Reader at 0 with no frame, written:3 and the reader at $EXPECT_ENTITY_WRITTEN after a touching Variable Store fed 3, and written:0 with the reader at 0 after it fed 8 (vanilla's full-turn wrap); an Audio Writer on a cable played its harp aspect's note into the remembered plays the Audio Reader reads - the reader at 0 at channel 0, at $EXPECT_AUDIO_WRITTEN after the store fed 7, a bell reader at -1 while the harp reader kept its instrument's play, and at 3 after the store fed 3 (newest wins)"
+echo "PASS: a Redstone Reader and a World Reader fed a Logic Cable network and a Redstone Writer emitted the strongest reading; a Redstone Reader fed a cable network lit a lamp at level ${EXPECT_A}; the World Reader read light ${EXPECT_WORLD_LIGHT}, rain/clear/thunder, day and night, a placed world-reader item and its default aspect, and the two refusals; a Variable Card in a Variable Store held integer:$EXPECT_TYPED exact through the cable network (probe $EXPECT_TYPED), integer 42 exact with the channel clamped to 15, boolean true/false exact, a negative integer exact, the two typed refusals, and long:$EXPECT_LONG exact with the channel clamped to 15 (probe 15), i64-max long exact, a negative long exact with channel 0, and an overflowing long refused with the stored value unchanged; an Inventory Reader counted a chest exact (empty 0, ${EXPECT_INV} items at the cable and probe, 25 items exact with the channel clamped to 15, cleared 0), placed by right-click, with its aspect selected and an uncarried aspect refused; a Fluid Reader read a water cauldron exact (empty 0, ${EXPECT_FLUID} mB at level 1 and 1000 mB at level 3 with the channel/probe clamped to 15, emptied 0), placed by right-click, with its aspect selected and an uncarried aspect refused; a Machine Reader read an Energy Battery exact (empty 0, charged ${EXPECT_ENERGY} FE with the channel/probe clamped to 15, over-capacity clamped to 1000000), placed by right-click, with its aspect selected and an uncarried aspect refused; a Machine Reader read a Coal Generator exact (unfuelled 0, one coal burned 20 FE/tick to ${EXPECT_GEN} FE with the channel/probe clamped to 15, the fuel refusals leaving 32000 unchanged), and right-clicking it with coal fuelled it; the crystalized chorus family placed and read back exact with its chunk held ${EXPECT_CHORUS_CHUNK}x; the liquid chorus chain squeezed one popped chorus fruit and one proto chorus into ${EXPECT_CHORUS_MB} mB exact at a facing Fluid Reader, refused a second squeeze and an unknown item, and dried 1000 mB over 300 ticks into one crystalized chorus block with the proto chorus and liquid chorus bucket held x1; a string typed value held $EXPECT_STRING exact with the cable channel and writer probe at 0, and a type refusal and a value refusal each left the stored string unchanged; a list typed value held $EXPECT_LIST exact with the cable channel and writer probe at 0, and a malformed element and a type refusal each left the stored list unchanged; the mechanical squeezer ran the jar's proto and fruit chorus recipes into liquid chorus ($EXPECT_MECH_CHORUS_MB then 250 mB exact at a facing Fluid Reader, 2 chorus chunks from the fruit and none from the proto) with a menril log held in the chorus tank and a second item type and an unknown item refused, and the mechanical drying basin dried 1000 mB over 30 powered ticks into one crystalized chorus block; a Block Reader placed by its item read its target's posx/posy/posz/light/block exact (glowstone light 15 and block 15, stone light 0 with the coordinates unchanged, air block 0) with the channel clamped to 15/0, its aspects selected, and an uncarried block aspect refused; a Block Reader's string aspects carried into a touching Variable Store: the dimension aspect made the store read $EXPECT_DIMENSION exact while the cable channel stayed 0, and the biome aspect followed the target's biome exactly (plains then desert) at channel 0; a World Reader's time long aspect carried into a touching Variable Store: the reader's own channel contribution stayed 0, the store read long:$EXPECT_WORLD_TIME exact at noon and long:18000 at midnight, and the store's clamped long drove the channel to 15; the totaltime aspect read the exact game time, and after the day time was set to half of it the time aspect read that exact while totaltime stayed at least the day time; a World Reader's daytime integer aspect carried into the touching store: integer:$EXPECT_WORLD_DAYTIME exact at day time 1000 with the cable channel at 15 (the clamp), then integer:18000 exact at day time 18000 with the channel at 15; a redstone-powered Energy Battery exported exactly one tick's rate (2000 FE at the default capacity) into a neighbour battery with exactly one tick of room (source 500000 -> 498000, receiver 998000 -> 1000000), stopped when the redstone block was removed, left an unpowered control at 500000, and drained its remainder exactly into a fresh receiver (source 0, receiver 498000); a broken charged Energy Battery kept $EXPECT_RESTORE FE on its item and restored it when placed, an empty battery and a fresh item placed by the same cycle both read 0 (the control), and a doctored 2000000 payload clamped to 1000000; an Audio Reader on a cable facing a note block read -1 with channel 0 before any play, harp 12 exact with channel/probe 12 and the lamp lit once the note block played 12, snare 5 on its own aspect while harp kept 12, harp $EXPECT_AUDIO after a second harp play (newest wins), bell -1 with channel 0, and an unknown instrument refused; a Network Reader on a cable of a six-cable line read cables:$EXPECT_CABLES exact with the channel at $EXPECT_CABLES, cables:$((EXPECT_CABLES - 1)) exact after one cable broke (the differential), and cables:17 exact with the channel clamped to 15 on a longer line; an Effect Writer on a cable applied its speed aspect to the cow on its face - speed:absent at channel 0 with the read-back false, and a live speed duration read back after a touching Variable Store fed channel 1 - with an uncarried effect aspect refused; an Inventory Writer on a cable kept the chest on its face at the cable channel's count of the carried menril chunk - inserted:0 at channel 0 with the independent Inventory Reader at 0, inserted:$EXPECT_INSERTED and the reader at $EXPECT_INSERTED after a touching Variable Store fed 3, and inserted:15 with the channel clamped to 15 - all through the pin's ITEMS handler; an Inventory Writer in the extract direction pulled the channel's count out of the chest on its face - extracted:0 at channel 0 with the independent reader at 5, extracted:$EXPECT_EXTRACTED and the reader at 3 after a touching Variable Store fed 2, a refilled chest left at 5 while the channel was unchanged (the one-shot), and an unknown direction refused by name; an Inventory Writer with its slot selector on slot 1 pulled exactly the channel's count from slot 1 of a chest holding 5 in slot 0 and 4 in slot 1 (extracted:$EXPECT_EXTRACTED_SLOT, the independent reader 9 -> 7 -> slot 0's 5 once slot 1 was cleared), and an unknown slot selector was refused by name; an Inventory Writer with its slot selector on slot 1 inserted exactly the channel's count into slot 1 of a chest holding 3 in slot 0 (inserted:$EXPECT_INSERTED_SLOT, the independent reader 3 -> 8 -> slot 0's 3 once slot 1 was cleared); a Machine Writer on a cable topped an Energy Battery up to the channel through the pin's ENERGY handler - inserted:0 and battery 0 at channel 0, inserted:$EXPECT_INSERTED_ENERGY and the battery at $EXPECT_INSERTED_ENERGY after a touching Variable Store fed 5, and inserted:10 with the battery at 10 after it fed 10; an Entity Writer on a cable turned the item frames in the block on its face to the channel's rotation through the pin's set_item_frame_rotation - written:0 and the independent Entity Reader at 0 with no frame, written:3 and the reader at $EXPECT_ENTITY_WRITTEN after a touching Variable Store fed 3, and written:0 with the reader at 0 after it fed 8 (vanilla's full-turn wrap); an Audio Writer on a cable played its harp aspect's note into the remembered plays the Audio Reader reads - the reader at 0 at channel 0, at $EXPECT_AUDIO_WRITTEN after the store fed 7, a bell reader at -1 while the harp reader kept its instrument's play, and at 3 after the store fed 3 (newest wins); an Extra-Dimensional Reader's playercount aspect read the server's player count exact at channel 1 with an uncarried aspect refused; an Extra-Dimensional Reader's tps double aspect read the server's ticks per second exact into the info readout and the touching Variable Store's double typed value at channel 0, with an uncarried aspect refused"
