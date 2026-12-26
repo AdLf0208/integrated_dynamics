@@ -6570,6 +6570,21 @@ Visual: screenshots read-open 14 frame(s), sha256 a6cc5637bea221d64181e3795e7980
 
 CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); single backend: no other backend tried
 
+### Cloudflare release validation (0.2.49)
+
+Published via `publish.py integrateddynamics 0.2.49` as **PR #4046**
+(https://github.com/horizon-rust/horizon-mods/pull/4046, "Update integrateddynamics 0.2.49",
+entry versions newest-first `0.2.49`, `0.2.48`, …), release tag `integrateddynamics-0.2.49`,
+asset `integrateddynamics.hmod` 281,238 B sha256 `864a92ff…`. After the strict gates passed,
+`ports/tools/cf-slice.sh validate-release integrateddynamics 0.2.49` (log
+`ports/_shared/evidence/integrateddynamics-extradimensionalreader/cf-validate-release.log`):
+
+ROUTE_DECISION backend=cloudflare kind=release_validation_result mod=integrateddynamics version=0.2.49 build=65205a32-165f-4421-aabc-595e2f6ed6eb trigger=push_event outcome=success version_id=857672ef-d415-4894-b254-d051d4035e63 sha256=864a92ffe91052560edfa88779febc0975861522f6067a3d1d259d9de8d3f956 size=281238
+BUILD_UUID=65205a32-165f-4421-aabc-595e2f6ed6eb
+VERSION_ID=857672ef-d415-4894-b254-d051d4035e63
+LIVE_VALIDATION=PASS mod=integrateddynamics version=0.2.49 sha256=864a92ffe91052560edfa88779febc0975861522f6067a3d1d259d9de8d3f956 size_bytes=281238
+EXIT:0
+
 ## Next slice
 
 **The Extra-Dimensional Reader's `tps` double aspect** (`aspect.integrateddynamics.read.double.extradimensional.tps`,

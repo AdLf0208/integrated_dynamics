@@ -7,7 +7,7 @@
 #
 # Cargo's name and version are not the mod's identity: horizon-mod.toml is.
 name = "integrateddynamics"
-version = "0.2.49"
+version = "0.2.50"
 edition = "2024"
 license = "MIT"
 description = "Integrated Dynamics for Horizon: a Logic Cable network carrying redstone and world-reader channels"

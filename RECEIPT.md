@@ -1,11 +1,11 @@
-# Package receipt — integrateddynamics 0.2.49
+# Package receipt — integrateddynamics 0.2.50
 
 | field | value |
 |---|---|
-| version | `0.2.49` |
+| version | `0.2.50` |
 | file | `integrateddynamics.hmod` |
-| bytes | 281,238 |
-| sha256 | `864a92ffe91052560edfa88779febc0975861522f6067a3d1d259d9de8d3f956` |
+| bytes | 282,248 |
+| sha256 | `7cea7ec3f2a18021c1415765e6683344f288ea9fb07f24dd8f0e5cf742630258` |
 | source | this tag — the tree here is the source that produced the archive |
 | game | 26.3 |
 | horizon | `ee172b7b26ebc080a62d0914363e5e3c4de68c84` |
